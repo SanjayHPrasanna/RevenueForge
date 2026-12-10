@@ -92,8 +92,8 @@ export function TrustPage() {
       </section>
       <section>
         <H>Public tender data</H>
-        <p className="mb-3">Opportunities come from these open-data sources, reused under their licences. Summaries are shortened and personal
-          contact details are removed before storing; each tender links to the original notice.</p>
+        <p className="mb-3">Opportunities come only from RFPMart's public RSS feeds, read a few times a day for internal business use. Pages are
+          not crawled. Summaries are shortened and personal contact details are removed before storing; each opportunity links back to RFPMart.</p>
         <div className="space-y-2">
           {t.sources.map((s) => (
             <div key={s.name} className="rounded-lg border border-line bg-surface px-4 py-3 text-[14px]">

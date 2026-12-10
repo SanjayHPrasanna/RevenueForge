@@ -36,7 +36,7 @@ NAME_HINTS: dict[str, str] = {
     "certifications": r"cert|iso|cmmi|accredit|partner.?(tier|status|level)|compliance",
     "case_studies": r"case.?stud|success.?stor|reference|customer.?stor|client.?stor|project.?(list|history|portfolio)",
     "accelerators": r"accelerat|\bip\b|framework|reusable|asset|toolkit",
-    "capabilities": r"capabilit|service|offering|portfolio|solution|company.?(profile|overview)|brochure|corporate",
+    "capabilities": r"capabilit|service|offering|portfolio|solution|brochure",
     "template": r"template|proposal.?format|boilerplate",
 }
 
@@ -96,11 +96,30 @@ def _table_scores(rows: list[list[str]]) -> dict[str, float]:
     return out
 
 
+PROFILE_NAME_RE = re.compile(r"company.?(profile|overview)|corporate.?(profile|overview)|about.?(us|the.?company)", re.I)
+PROFILE_TEXT_RE = re.compile(r"^\s*company\s+name\s*:", re.I)
+
+
+def is_profile(path: str, parsed: ParsedDocument) -> bool:
+    """A company profile (prose about the company) is not a library table: its sentences must never become capabilities."""
+    if parsed.tables:
+        return False
+    return bool(PROFILE_NAME_RE.search(Path(path).stem.replace("_", " ")) or PROFILE_TEXT_RE.search(parsed.text[:300]))
+
+
+def profile_text(parsed: ParsedDocument) -> str:
+    """The profile's own words, minus a 'Company name:' line. Nothing is added or rewritten."""
+    lines = [ln for ln in parsed.text.splitlines() if not PROFILE_TEXT_RE.match(ln)]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()[:4000]
+
+
 def classify(path: str, data: bytes, parsed: ParsedDocument) -> tuple[str | None, str, str]:
     """Returns (type or None, confidence high|medium|low, a short reason a person can read)."""
     ext = Path(path).suffix.lower()
     text = parsed.text[:40000]
     names = _name_scores(path)
+    if is_profile(path, parsed):
+        return None, "high", "Company profile: used for 'About the company' (if empty), not added to the library."
 
     if ext == ".docx":
         if PLACEHOLDER_RE.search(text) or names.get("template", 0) >= 5:
@@ -154,7 +173,7 @@ def template_analysis(data: bytes) -> dict:
 
 def analyse_as(doc: Document, kind: str | None, data: bytes, parsed: ParsedDocument | None) -> None:
     """Fill doc.parsed with the preview for the chosen type (keeps the folder-import bookkeeping)."""
-    keep = {k: v for k, v in (doc.parsed or {}).items() if k in ("batch", "path", "detected", "confidence", "reason", "drive", "drive_folder")}
+    keep = {k: v for k, v in (doc.parsed or {}).items() if k in ("batch", "path", "detected", "confidence", "reason", "drive", "drive_folder", "profile_text")}
     keep.pop("ai", None)
     doc.kind = kind or "unsorted"
     doc.error = ""
@@ -199,6 +218,8 @@ def _process_one(did: str) -> None:
             kind, conf, reason = classify((doc.parsed or {}).get("path") or doc.filename, data, parsed)
             doc.parsed = {**(doc.parsed or {}), "detected": kind, "confidence": conf, "reason": reason}
             analyse_as(doc, kind, data, parsed)
+            if is_profile((doc.parsed or {}).get("path") or doc.filename, parsed):
+                doc.parsed = {**doc.parsed, "profile_text": profile_text(parsed)}
         except Exception as e:  # one bad file must not stop the rest
             log.warning("Folder import: couldn't read %s: %s", doc.filename, e)
             doc.parsed = {**(doc.parsed or {}), "detected": None, "confidence": "low", "reason": "Couldn't read this file.", "record_count": 0}

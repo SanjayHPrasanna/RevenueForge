@@ -22,15 +22,15 @@ from sqlalchemy import delete, or_, select
 from starlette.background import BackgroundTask
 
 from ..config import OUTPUT_DIR, UPLOAD_DIR
-from ..models import (Accelerator, McpToken, OAuthCode, Project, ProjectItem, AnswerEntry, Assignment, AuditLog, CaseStudy, Capability, Certification, Deal, DealStage, Document,
+from ..models import (Accelerator, McpToken, OrgCategory, OrgMember, OrgUnit, OAuthCode, Project, ProjectItem, AnswerEntry, Assignment, AuditLog, CaseStudy, Capability, Certification, Deal, DealStage, Document,
                       EmbeddingCache, Employee, GraphEdge, GraphNode, LearningExample, ModelState, NetworkInvite, NetworkRequest,
                       RateCard, Requirement, RequirementComment, StageComment, TechTerm, Tenant, TenderFit, User)
-from ..security import Ctx, require_roles, verify_password
+from ..security import Ctx, current_ctx, require_roles, verify_password
 
 router = APIRouter(prefix="/api/company", tags=["company-data"])
 
 # every table with a tenant_id column, children before parents
-OWNED = [ProjectItem, Project, McpToken, OAuthCode, StageComment, RequirementComment, Requirement, DealStage, Assignment, Deal, Capability, Employee, Certification, CaseStudy, Accelerator, RateCard,
+OWNED = [OrgMember, OrgUnit, OrgCategory, ProjectItem, Project, McpToken, OAuthCode, StageComment, RequirementComment, Requirement, DealStage, Assignment, Deal, Capability, Employee, Certification, CaseStudy, Accelerator, RateCard,
          GraphEdge, GraphNode, LearningExample, AnswerEntry, EmbeddingCache, ModelState, TenderFit, Document, AuditLog, NetworkRequest, TechTerm]
 SECRET_COLS = {"password_hash", "google_sub", "ms_oid", "embedding", "vector", "blob", "state"}
 
@@ -93,6 +93,9 @@ def export(ctx: Ctx = Depends(require_roles())):
         z.writestr("documents.json", dump(_rows(ctx.db, Document, Document.tenant_id == tid)))
         z.writestr("projects.json", dump({"projects": _rows(ctx.db, Project, Project.tenant_id == tid),
                                           "items": _rows(ctx.db, ProjectItem, ProjectItem.tenant_id == tid)}))
+        z.writestr("organisation.json", dump({"categories": _rows(ctx.db, OrgCategory, OrgCategory.tenant_id == tid),
+                                              "units": _rows(ctx.db, OrgUnit, OrgUnit.tenant_id == tid),
+                                              "members": _rows(ctx.db, OrgMember, OrgMember.tenant_id == tid)}))
         z.writestr("audit_log.json", dump(_rows(ctx.db, AuditLog, AuditLog.tenant_id == tid)))
         for label, root in (("uploads", UPLOAD_DIR / tid), ("outputs", OUTPUT_DIR / tid)):
             if root.is_dir():
@@ -107,12 +110,60 @@ def export(ctx: Ctx = Depends(require_roles())):
                         background=BackgroundTask(shutil.rmtree, tmp, ignore_errors=True))
 
 
+@router.get("/features")
+def get_features(ctx: Ctx = Depends(current_ctx)):
+    from ..services import workspace_features as features
+    off = set(features.disabled(ctx.tenant.settings))
+    return {"can_change": bool(ctx.user.is_owner),
+            "features": [{"key": k, "label": f["label"], "help": f["help"], "enabled": k not in off} for k, f in features.FEATURES.items()]}
+
+
+@router.put("/features")
+def set_features(body: dict, ctx: Ctx = Depends(require_roles())):
+    """Only the super admin switches workspace features on or off. Body: {"disabled": ["opportunities", "market"]}."""
+    from ..services import workspace_features as features
+    if not ctx.user.is_owner:
+        raise HTTPException(403, "Only the super admin can turn workspace features on or off.")
+    want = (body or {}).get("disabled")
+    if not isinstance(want, list) or any(k not in features.FEATURES for k in want):
+        raise HTTPException(400, f"Features must be from: {', '.join(features.FEATURES)}.")
+    t = ctx.tenant
+    before = set(features.disabled(t.settings))
+    after = sorted(set(want))
+    t.settings = {**(t.settings or {}), "disabled_features": after}
+    if set(after) != before:
+        ctx.audit("company.features", t.name, before=", ".join(sorted(before)) or "none", after=", ".join(after) or "none")
+    ctx.db.commit()
+    features.invalidate(t.id)
+    return get_features(ctx)
+
+
+def wipe_company(db, t: Tenant, by: str = "") -> dict:
+    """Delete everything a company owns: rows, people and files. Used by the company's own admin and by platform admins."""
+    tid, counts = t.id, {}
+    for M in OWNED:
+        counts[M.__tablename__] = db.execute(delete(M).where(M.tenant_id == tid)).rowcount or 0
+    counts["network_invites"] = db.execute(delete(NetworkInvite).where(
+        or_(NetworkInvite.buyer_tenant_id == tid, NetworkInvite.vendor_tenant_id == tid))).rowcount or 0
+    counts["users"] = db.execute(delete(User).where(User.tenant_id == tid)).rowcount or 0
+    db.execute(delete(Tenant).where(Tenant.id == tid))
+    # the only trace kept: that a company was deleted, when, and how much (no names, no emails)
+    db.add(AuditLog(tenant_id="", user=by, action="company.deleted", target=tid,
+                    detail={"kind": t.kind, "rows": sum(counts.values()), **({"by": "platform admin"} if by else {})}))
+    db.commit()
+    for root in (UPLOAD_DIR / tid, OUTPUT_DIR / tid):
+        shutil.rmtree(root, ignore_errors=True)
+    return counts
+
+
 @router.post("/delete")
 def delete_company(body: dict, ctx: Ctx = Depends(require_roles())):
     """Permanently delete the company. The admin types the company name, and their password unless they sign in with Google/Microsoft."""
     if not isinstance(body, dict):
         raise HTTPException(400, "Send the confirmation.")
     t = ctx.tenant
+    if not ctx.user.is_owner:
+        raise HTTPException(403, "Only the super admin can delete the whole company.")
     if str(body.get("confirm_name") or "").strip() != t.name.strip():
         raise HTTPException(400, "Type the company name exactly as shown to confirm.")
     sso = bool(ctx.user.google_sub or ctx.user.ms_oid)
@@ -121,18 +172,5 @@ def delete_company(body: dict, ctx: Ctx = Depends(require_roles())):
         raise HTTPException(403, "That password isn't right.")
     if ctx.db.scalar(select(Deal.id).where(Deal.tenant_id == t.id, Deal.status == "processing").limit(1)):
         raise HTTPException(409, "A deal is still being processed. Wait until it finishes, then delete.")
-    tid, counts = t.id, {}
-    db = ctx.db
-    for M in OWNED:
-        counts[M.__tablename__] = db.execute(delete(M).where(M.tenant_id == tid)).rowcount or 0
-    counts["network_invites"] = db.execute(delete(NetworkInvite).where(
-        or_(NetworkInvite.buyer_tenant_id == tid, NetworkInvite.vendor_tenant_id == tid))).rowcount or 0
-    counts["users"] = db.execute(delete(User).where(User.tenant_id == tid)).rowcount or 0
-    db.execute(delete(Tenant).where(Tenant.id == tid))
-    # the only trace kept: that a company was deleted, when, and how much (no names, no emails)
-    db.add(AuditLog(tenant_id="", user="", action="company.deleted", target=tid,
-                    detail={"kind": t.kind, "rows": sum(counts.values())}))
-    db.commit()
-    for root in (UPLOAD_DIR / tid, OUTPUT_DIR / tid):
-        shutil.rmtree(root, ignore_errors=True)
+    counts = wipe_company(ctx.db, t)
     return {"deleted": True, "rows": counts}

@@ -54,8 +54,8 @@ export function OverviewStage({ deal }: { deal: any }) {
   }, [reqs]);
 
   if (!reqs) return <PageLoader />;
-  const p = pr?.data;
-  const e = est?.data;
+  const p = pr?.data?.scenarios?.length ? pr.data : null;
+  const e = est?.data?.team ? est.data : null;
   const fx = p?.fx_to_rfp ?? 1;
   const ccy = p?.rfp_currency || deal.value_currency;
   const fmt = (v: number) => money(v * fx, ccy);

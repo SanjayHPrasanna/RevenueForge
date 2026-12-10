@@ -433,6 +433,17 @@ def folder_import_all(batch: str, body: dict | None = None, ctx: Ctx = Depends(r
     started: set[str] = set()
     template_done = False
     for d in docs:
+        ptext = (d.parsed or {}).get("profile_text")
+        if ptext and d.id not in skip and d.kind not in folder_import.TYPES:
+            # a company profile fills 'About the company' only when that is still empty; it never overwrites what's there
+            if not (ctx.tenant.about or "").strip():
+                ctx.tenant.about = ptext
+                counts["profile"] = 1
+                d.status = "imported"
+                files += 1
+            else:
+                d.status = "skipped"
+            continue
         if d.id in skip or d.kind not in folder_import.TYPES:
             d.status = "skipped"
             continue

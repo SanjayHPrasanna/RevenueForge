@@ -97,7 +97,7 @@ with TestClient(app, raise_server_exceptions=False) as c:
     from app.models import Tender
     from datetime import datetime, timedelta, timezone
     with SessionLocal() as db:
-        t = Tender(source="ted", source_id="QA-1", published=datetime.now(timezone.utc), title="Integration platform for a port authority", description="API gateway, event streaming and integration services.",
+        t = Tender(source="rfpmart", source_id="QA-1", published=datetime.now(timezone.utc), title="Integration platform for a port authority", description="API gateway, event streaming and integration services.",
                    buyer="QA Port", country="Netherlands", region="Europe & Central Asia", language="en", url="https://example.invalid/qa",
                    deadline=datetime.now(timezone.utc) + timedelta(days=20), categories=[], fetched_at=datetime.now(timezone.utc))
         db.add(t); db.commit(); tender_id = t.id
@@ -135,7 +135,7 @@ with TestClient(app, raise_server_exceptions=False) as c:
                    ("POST", "/api/library/uploads/{doc_id}/import"), ("POST", "/api/library/uploads/{doc_id}/remap"), ("DELETE", "/api/learning/answers/{eid}"),
                    ("DELETE", "/api/deals/{deal_id}/comments/{comment_id}"), ("POST", "/api/learning/retrain"), ("DELETE", "/api/auth/ai-config"),
                    ("PUT", "/api/auth/ai-config"), ("POST", "/api/auth/ai-config/test"), ("PUT", "/api/company/ai"), ("POST", "/api/company/ai/test"),
-                   ("POST", "/api/library/folder/{batch}/import"), ("POST", "/api/deals/{deal_id}/clarifications"), ("POST", "/api/company/delete"), ("DELETE", "/api/library/drive"), ("DELETE", "/api/projects/{pid}"), ("DELETE", "/api/projects/{pid}/items/{iid}")}
+                   ("POST", "/api/library/folder/{batch}/import"), ("POST", "/api/deals/{deal_id}/clarifications"), ("POST", "/api/company/delete"), ("POST", "/api/auth/users/{uid}/make-owner"), ("DELETE", "/api/auth/users/{uid}"), ("POST", "/api/platform/users/{uid}/make-owner"), ("DELETE", "/api/library/drive"), ("DELETE", "/api/projects/{pid}"), ("DELETE", "/api/projects/{pid}/items/{iid}")}
     PUBLIC = {"/api/trust", "/api/auth/register", "/api/auth/login", "/api/auth/config", "/api/auth/microsoft", "/api/auth/google", "/api/assistant/chat"}
 
     def call(method, path, h):
@@ -233,7 +233,7 @@ with TestClient(app, raise_server_exceptions=False) as c:
     # last admin guard
     me = c.get("/api/auth/me", headers=A["admin"]).json()
     r = c.patch(f"/api/auth/users/{me['id']}", json={"role": "viewer"}, headers=A["admin"])
-    ok("last admin can't demote self", r.status_code in (400, 409), str(r.status_code))
+    ok("last admin can't demote self", r.status_code in (400, 403, 409), str(r.status_code))
     # role change takes effect immediately (no stale token role)
     c.patch(f"/api/auth/users/{uid}", json={"role": "presales"}, headers=A["admin"])
     r = c.patch(f"/api/deals/{did}", json={"name": "Harborline QA"}, headers=A["viewer"])

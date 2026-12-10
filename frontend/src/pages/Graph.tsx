@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Network, X } from "lucide-react";
+import StarView from "./GraphStar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph2D from "react-force-graph-2d";
 import { Empty, PageLoader } from "../components/ui";
@@ -67,7 +68,7 @@ const CANVAS = () => dark()
   ? { bg: "rgba(0,0,0,0)", label: "rgba(11,19,42,0.8)", ink: "#eef3ff", ink2: "#cdd6ec", link: "rgba(170,190,255,0.22)", hot: "#6a93ff" }
   : { bg: "rgba(0,0,0,0)", label: "rgba(250,252,255,0.85)", ink: "#0d1630", ink2: "#29344f", link: "rgba(20,40,90,0.2)", hot: "#2f5cf0" };
 
-export default function GraphPage() {
+function NetworkView() {
   const { data: deals } = useQuery({ queryKey: ["deals"], queryFn: () => api.get("/deals") });
   const [dealId, setDealId] = useState("");
   const [hidden, setHidden] = useState<Set<string>>(new Set(["Cost", "Requirement"]));
@@ -202,6 +203,26 @@ export default function GraphPage() {
           )}
         </aside>
       </div>
+    </div>
+  );
+}
+
+export default function GraphPage() {
+  const [view, setView] = useState<"star" | "network">(() => {
+    try { return (localStorage.getItem("rf-graph-view") as any) || "star"; } catch { return "star"; }
+  });
+  const pick = (v: "star" | "network") => { setView(v); try { localStorage.setItem("rf-graph-view", v); } catch { /* ignore */ } };
+  return (
+    <div>
+      <div className="px-4 lg:px-8 pt-6 flex justify-end">
+        <div className="inline-flex rounded-xl border border-line p-0.5 bg-surface" role="tablist" aria-label="Graph view">
+          {([["star", "Table view"], ["network", "Network view"]] as const).map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={view === k} onClick={() => pick(k)}
+              className={clsx("px-3 h-8 rounded-[10px] text-[13px] font-semibold", view === k ? "bg-brand-600 text-white" : "text-ink-muted hover:text-ink")}>{l}</button>
+          ))}
+        </div>
+      </div>
+      {view === "star" ? <StarView /> : <NetworkView />}
     </div>
   );
 }

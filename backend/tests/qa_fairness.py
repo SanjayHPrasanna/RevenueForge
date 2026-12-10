@@ -175,7 +175,7 @@ with TestClient(app, raise_server_exceptions=False) as c:
         for sid, title, desc in [("F1", "Integration platform and API gateway for a transit authority", "Replace the enterprise service bus with an API gateway, event streaming (Kafka) and MuleSoft integration; GTFS realtime feeds; 24x7 managed service."),
                                  ("F2", "Azure Azure Azure Kafka Kafka MuleSoft MuleSoft API API", "Azure Kafka MuleSoft API Azure Kafka MuleSoft API."),
                                  ("F3", "Supply of school uniforms", "Supply of 20,000 school uniforms and sports kits.")]:
-            db.add(Tender(source="ted", source_id=sid, title=title, description=desc, language="en", region="Europe", country="Ireland",
+            db.add(Tender(source="rfpmart", source_id=sid, title=title, description=desc, language="en", region="Europe", country="Ireland",
                           deadline=datetime.now(timezone.utc) + timedelta(days=20), published=datetime.now(timezone.utc)))
         db.commit()
     items = c.get("/api/radar", params={"min_score": 0}, headers=M1).json()

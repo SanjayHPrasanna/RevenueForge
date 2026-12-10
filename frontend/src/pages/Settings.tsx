@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cpu, Download, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import AiAssistants from "../components/AiAssistants";
+import OrgStructure, { GroupPicker, useOrg } from "../components/OrgStructure";
 import { Modal, PageLoader, Spinner, useToast } from "../components/ui";
 import { api, download } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -20,7 +21,17 @@ export default function SettingsPage() {
   const { data: users } = useQuery({ queryKey: ["users"], queryFn: () => api.get("/auth/users") });
   const [s, setS] = useState<any>(null);
   const [inv, setInv] = useState(false);
-  const [nu, setNu] = useState({ name: "", email: "", role: "presales", password: "" });
+  const [nu, setNu] = useState({ name: "", email: "", role: "presales", password: "", unit_ids: [] as string[] });
+  const { data: org } = useOrg();
+  const cats = org?.categories || [];
+  const [groupFilter, setGroupFilter] = useState("");
+  const [groupsFor, setGroupsFor] = useState<any>(null);
+  const [groupIds, setGroupIds] = useState<string[]>([]);
+  const saveGroups = useMutation({
+    mutationFn: () => api.put(`/org/users/${groupsFor.id}/units`, { unit_ids: groupIds }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["users"] }); qc.invalidateQueries({ queryKey: ["org"] }); toast("ok", `Groups saved for ${groupsFor.name}.`); setGroupsFor(null); },
+    onError: (e: any) => toast("error", e.message),
+  });
   useEffect(() => { if (c && !s) setS({ ...c.settings, about: c.about }); }, [c]);
   const save = useMutation({
     mutationFn: () => api.put("/company", { about: s.about, settings: { target_margin: s.target_margin, min_margin: s.min_margin, travel_pct: s.travel_pct, hide_employee_names: s.hide_employee_names,
@@ -30,7 +41,17 @@ export default function SettingsPage() {
   });
   const invite = useMutation({
     mutationFn: () => api.post("/auth/users", nu),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["users"] }); setInv(false); toast("ok", `${nu.name} can now sign in.`); setNu({ name: "", email: "", role: "presales", password: "" }); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["users"] }); setInv(false); toast("ok", `${nu.name} can now sign in.`); setNu({ name: "", email: "", role: "presales", password: "", unit_ids: [] }); qc.invalidateQueries({ queryKey: ["org"] }); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  const remove = useMutation({
+    mutationFn: (u: any) => api.del(`/auth/users/${u.id}`),
+    onSuccess: (_r, u: any) => { qc.invalidateQueries({ queryKey: ["users"] }); qc.invalidateQueries({ queryKey: ["org"] }); toast("ok", `${u.name} removed.`); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  const makeOwner = useMutation({
+    mutationFn: (id: string) => api.post(`/auth/users/${id}/make-owner`),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["users"] }); qc.invalidateQueries({ queryKey: ["me"] }); toast("ok", "Super admin handed over. You stay an admin."); setTimeout(() => window.location.reload(), 900); },
     onError: (e: any) => toast("error", e.message),
   });
   const role = useMutation({
@@ -73,23 +94,59 @@ export default function SettingsPage() {
         {isAdmin && <button className="btn-primary mt-4" onClick={() => save.mutate()} disabled={save.isPending}>{save.isPending && <Spinner />} Save settings</button>}
       </section>}
 
+      <WorkspaceFeatures />
+
+      <OrgStructure users={users || []} isAdmin={isAdmin} />
+
       <section className="card">
-        <div className="px-5 py-3.5 border-b border-line flex items-center">
+        <div className="px-5 py-3.5 border-b border-line flex flex-wrap items-center gap-2">
           <div><div className="font-bold">People in this workspace</div><div className="text-[13px] text-ink-muted">Each stage is approved by the role responsible for it.</div></div>
           <div className="flex-1" />
+          {cats.some((c) => c.units.length) && (
+            <select className="input h-9 w-auto" aria-label="Filter people by group" value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
+              <option value="">Everyone</option>
+              {cats.filter((c) => c.units.length).map((c) => (
+                <optgroup key={c.id} label={c.name}>{c.units.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</optgroup>
+              ))}
+              <option value="__none">Not in any group</option>
+            </select>
+          )}
           {isAdmin && <button className="btn-outline" onClick={() => setInv(true)}><UserPlus className="h-4 w-4" /> Add person</button>}
         </div>
         <table className="w-full">
           <tbody>
-            {(users || []).map((u: any) => (
+            {(users || []).filter((u: any) => !groupFilter || (groupFilter === "__none" ? !(u.units || []).length : (u.units || []).some((g: any) => g.id === groupFilter))).map((u: any) => (
               <tr key={u.id}>
-                <td className="td"><div className="font-semibold">{u.name}</div><div className="text-[12.5px] text-ink-muted">{u.email}</div></td>
+                <td className="td"><div className="font-semibold">{u.name}{u.owner && <span className="chip bg-ember-400/15 text-ember-600 ml-2">Super admin</span>}</div><div className="text-[12.5px] text-ink-muted">{u.email}</div>
+                  {(u.units?.length > 0 || (isAdmin && cats.some((c) => c.units.length))) && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      {(u.units || []).map((g: any) => <span key={g.id} className="chip bg-brand-50 text-brand-800" title={g.category}>{g.category}: {g.name}</span>)}
+                      {isAdmin && cats.some((c) => c.units.length) && (
+                        <button className="text-[12px] text-brand-700 hover:underline ml-1" onClick={() => { setGroupsFor(u); setGroupIds((u.units || []).map((g: any) => g.id)); }}>
+                          {(u.units || []).length ? "Change" : "Add to a group"}</button>
+                      )}
+                    </div>
+                  )}
+                </td>
                 <td className="td w-[200px]">
+                  {u.owner ? <div className="text-[13px] font-semibold px-1">Super admin</div> : (
                   <select className="input h-9" aria-label={`Role for ${u.name}`} value={u.role} disabled={!isAdmin || u.id === user?.id} onChange={(e) => role.mutate({ id: u.id, body: { role: e.target.value } })}>
                     {Object.keys(ROLE_HELP).map((r) => <option key={r} value={r} className="capitalize">{r}</option>)}
-                  </select>
+                  </select>)}
+                  {user?.owner && !u.owner && u.active && (
+                    <button className="mt-1 text-[12px] text-brand-700 hover:underline" disabled={makeOwner.isPending}
+                      onClick={() => window.confirm(`Make ${u.name} the super admin? They become an admin with full control, and you stay an admin. Only they can hand it back.`) && makeOwner.mutate(u.id)}>Make super admin</button>)}
                 </td>
-                <td className="td text-[12.5px] text-ink-muted hidden md:table-cell">{ROLE_HELP[u.role]}</td>
+                <td className="td text-[12.5px] text-ink-muted hidden md:table-cell">{u.owner ? "Everything. Created the workspace; nobody else can demote, pause or remove them" : ROLE_HELP[u.role]}
+                  {!u.active && <div className="mt-1"><span className="chip bg-fit-gap-soft text-fit-gap-ink">Disabled: can't sign in</span></div>}</td>
+                <td className="td text-right whitespace-nowrap w-[1%]">
+                  {isAdmin && !u.owner && u.id !== user?.id && <>
+                    <button className="btn-ghost h-8 text-[12.5px]" disabled={role.isPending}
+                      onClick={() => role.mutate({ id: u.id, body: { active: !u.active } })}>{u.active ? "Disable" : "Enable"}</button>
+                    <button className="btn-ghost h-8 text-[12.5px] text-fit-gap-ink" disabled={remove.isPending} aria-label={`Remove ${u.name}`}
+                      onClick={() => window.confirm(`Remove ${u.name} (${u.email}) from ${c.name}? They can't sign in again. Deals and notes they made stay.`) && remove.mutate(u)}><Trash2 className="h-3.5 w-3.5" /> Remove</button>
+                  </>}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -105,9 +162,16 @@ export default function SettingsPage() {
           <div><label className="label">Name</label><input className="input" required value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} /></div>
           <div><label className="label">Work email</label><input className="input" type="email" required value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} /></div>
           <div><label className="label">Role</label><select className="input" value={nu.role} onChange={(e) => setNu({ ...nu, role: e.target.value })}>{Object.keys(ROLE_HELP).map((r) => <option key={r}>{r}</option>)}</select><div className="text-[12px] text-ink-muted mt-1">{ROLE_HELP[nu.role]}</div></div>
+          {cats.some((c) => c.units.length) && <div><div className="label">Groups (optional)</div><GroupPicker categories={cats} value={nu.unit_ids} onChange={(ids) => setNu({ ...nu, unit_ids: ids })} /></div>}
           <div><label className="label">Temporary password</label><input className="input" type="text" minLength={8} value={nu.password} onChange={(e) => setNu({ ...nu, password: e.target.value })} placeholder="Leave empty if they sign in with Google" /></div>
           <button className="btn-primary" disabled={invite.isPending}>Add person</button>
         </form>
+      </Modal>
+      <Modal open={!!groupsFor} onClose={() => setGroupsFor(null)} title={`Groups for ${groupsFor?.name || ""}`}>
+        <div className="space-y-4">
+          <GroupPicker categories={cats} value={groupIds} onChange={setGroupIds} />
+          <button className="btn-primary" onClick={() => saveGroups.mutate()} disabled={saveGroups.isPending}>{saveGroups.isPending && <Spinner />} Save</button>
+        </div>
       </Modal>
     </div>
   );
@@ -400,7 +464,9 @@ function CompanyData({ name }: { name: string }) {
       </div>
       <div className="flex flex-wrap gap-3">
         <button className="btn-outline" disabled={busy} onClick={exportAll}>{busy ? <Spinner /> : <Download className="h-4 w-4" />} Download all company data</button>
-        <button className="btn-ghost text-fit-gap-ink" onClick={() => { setConfirmName(""); setPw(""); setOpen(true); }}><Trash2 className="h-4 w-4" /> Delete company permanently</button>
+        {user?.owner
+          ? <button className="btn-ghost text-fit-gap-ink" onClick={() => { setConfirmName(""); setPw(""); setOpen(true); }}><Trash2 className="h-4 w-4" /> Delete company permanently</button>
+          : <span className="text-[12.5px] text-ink-muted">Only the super admin can delete the company.</span>}
       </div>
       <div className="text-[12px] text-ink-muted mt-2">The download is a zip with your library, every deal, comments, the audit log and all uploaded and generated files. Passwords and AI keys aren't included.</div>
       <Modal open={open} onClose={() => !del.isPending && setOpen(false)} title="Delete this company permanently">
@@ -419,6 +485,45 @@ function CompanyData({ name }: { name: string }) {
           </div>
         </form>
       </Modal>
+    </section>
+  );
+}
+
+/** Super admin only: switch whole parts of the workspace off for everyone (they vanish from the menu and their API). */
+function WorkspaceFeatures() {
+  const { refresh } = useAuth();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["features"], queryFn: () => api.get<any>("/company/features") });
+  const save = useMutation({
+    mutationFn: (disabled: string[]) => api.put<any>("/company/features", { disabled }),
+    onSuccess: (r) => { qc.setQueryData(["features"], r); refresh(); toast("ok", "Saved. Everyone in the workspace sees the change on their next page load."); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  if (!data) return null;
+  const off = data.features.filter((f: any) => !f.enabled).map((f: any) => f.key);
+  const toggle = (k: string) => save.mutate(off.includes(k) ? off.filter((x: string) => x !== k) : [...off, k]);
+  return (
+    <section className="card p-5">
+      <div className="flex items-start gap-3 mb-3">
+        <ShieldCheck className="h-5 w-5 text-brand-600 mt-0.5" />
+        <div className="flex-1">
+          <div className="font-bold">Workspace features</div>
+          <div className="text-[13px] text-ink-muted">{data.can_change
+            ? "Untick anything this workspace doesn't use. It disappears from the menu for everyone, including AI assistants. Deals, the knowledge library and Settings always stay on."
+            : "Only the super admin can change these."}</div>
+        </div>
+        {save.isPending && <Spinner />}
+      </div>
+      <div className="grid sm:grid-cols-2 gap-2">
+        {data.features.map((f: any) => (
+          <label key={f.key} className={"flex items-start gap-2.5 rounded-lg border border-line px-3 py-2.5 text-[13.5px] " + (data.can_change ? "cursor-pointer hover:bg-paper" : "opacity-80")}>
+            <input type="checkbox" className="h-4 w-4 mt-0.5 accent-[#118AC3]" checked={f.enabled} disabled={!data.can_change || save.isPending} onChange={() => toggle(f.key)} />
+            <span><span className="font-semibold">{f.label}</span>{!f.enabled && <span className="chip bg-fit-gap-soft text-fit-gap-ink ml-2">Off</span>}
+              <span className="block text-[12px] text-ink-muted">{f.help}</span></span>
+          </label>
+        ))}
+      </div>
     </section>
   );
 }

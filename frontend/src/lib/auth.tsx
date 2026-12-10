@@ -7,8 +7,9 @@ export type User = {
   name: string;
   email: string;
   role: string;
+  owner?: boolean;
   platform_admin?: boolean;
-  tenant: { id: string; name: string; slug: string; onboarding: Record<string, boolean> };
+  tenant: { id: string; name: string; slug: string; onboarding: Record<string, boolean>; disabled_features?: string[] };
 };
 
 type AuthState = {
@@ -94,3 +95,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 }
 
 export const useAuth = () => useContext(Ctx);
+
+/** Pages the super admin can switch off for the whole workspace. */
+export const FEATURE_PAGES: Record<string, string[]> = {
+  opportunities: ["/app/opportunities"], market: ["/app/market"], calendar: ["/app/calendar"], winloss: ["/app/winloss"],
+  delivery: ["/app/projects", "/app/clients"], graph: ["/app/graph"], learning: ["/app/learning"],
+};
+
+export function useFeature(key: string): boolean {
+  const { user } = useAuth();
+  return !(user?.tenant.disabled_features || []).includes(key);
+}
+
+export function pageOff(user: User | null, path: string): string | null {
+  for (const k of user?.tenant.disabled_features || []) if ((FEATURE_PAGES[k] || []).some((p) => path === p || path.startsWith(p + "/"))) return k;
+  return null;
+}

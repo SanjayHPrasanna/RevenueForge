@@ -53,6 +53,9 @@ class User(Base):
     ms_oid: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)  # Microsoft (Entra ID) account id once linked
     prefs: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)  # personal settings, e.g. which emails to get
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # The super admin: the person who created the workspace (or whom they handed it to). One per company. Always an admin,
+    # and nobody else in the company can demote, pause or remove them.
+    is_owner: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     tokens_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # "sign out everywhere"
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -621,3 +624,38 @@ class ProjectItem(Base):
     created_by: Mapped[str] = mapped_column(String(32), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+# --------------------------------------------------------------------------- Organisation: COEs, BUs, departments (the admin names the kinds)
+class OrgCategory(Base):
+    """A kind of group the company uses, named by its admin: "COE", "BU", "Department", or anything else."""
+    __tablename__ = "org_categories"
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_org_category_name"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class OrgUnit(Base):
+    """One group of a category, e.g. "TIBCO CoE" under "COE"."""
+    __tablename__ = "org_units"
+    __table_args__ = (UniqueConstraint("category_id", "name", name="uq_org_unit_name"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    category_id: Mapped[str] = mapped_column(ForeignKey("org_categories.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(String(400), default="")
+    lead_user_id: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class OrgMember(Base):
+    """A user bound to a unit. A person can be in several units (e.g. a COE and a BU, or two COEs)."""
+    __tablename__ = "org_members"
+    __table_args__ = (UniqueConstraint("unit_id", "user_id", name="uq_org_member"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    unit_id: Mapped[str] = mapped_column(ForeignKey("org_units.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

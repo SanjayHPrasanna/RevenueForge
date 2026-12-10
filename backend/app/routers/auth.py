@@ -45,6 +45,7 @@ class InviteIn(BaseModel):
     email: EmailStr
     role: str = "presales"
     password: str = ""  # empty: the person signs in with Google only
+    unit_ids: list[str] = Field(default_factory=list, max_length=50)  # COE / BU groups to put the person in
 
 
 class GoogleIn(BaseModel):
@@ -76,10 +77,11 @@ def _signed_in(db: Session, u: User, method: str, ip: str = "") -> dict:
 
 
 def user_out(u: User, t: Tenant) -> dict:
-    from ..services import ai_settings
-    return {"id": u.id, "name": u.name, "email": u.email, "role": u.role, "sso": bool(u.google_sub or u.ms_oid),
+    from ..services import ai_settings, workspace_features as features
+    return {"id": u.id, "name": u.name, "email": u.email, "role": u.role, "owner": bool(u.is_owner), "sso": bool(u.google_sub or u.ms_oid),
             "platform_admin": ai_settings.is_platform_admin(u.email),
-            "tenant": {"id": t.id, "name": t.name, "slug": t.slug, "onboarding": t.onboarding or {}, "kind": t.kind or "vendor"}}
+            "tenant": {"id": t.id, "name": t.name, "slug": t.slug, "onboarding": t.onboarding or {}, "kind": t.kind or "vendor",
+                       "disabled_features": features.disabled(t.settings)}}
 
 
 def _slug(db: Session, name: str) -> str:
@@ -104,7 +106,8 @@ def create_tenant(db: Session, data: RegisterIn) -> tuple[Tenant, User]:
                kind="vendor")  # every workspace is a bidding company (the buyer side was retired)
     db.add(t)
     db.flush()
-    u = User(tenant_id=t.id, email=data.email.lower(), name=data.name.strip(), role="admin", password_hash=hash_password(data.password))
+    u = User(tenant_id=t.id, email=data.email.lower(), name=data.name.strip(), role="admin", password_hash=hash_password(data.password),
+             is_owner=True)  # whoever creates the workspace is its super admin
     db.add(u)
     db.commit()
     return t, u
@@ -354,8 +357,11 @@ def save_my_prefs(body: dict, ctx: Ctx = Depends(current_ctx)):
 
 @router.get("/users")
 def list_users(ctx: Ctx = Depends(current_ctx)):
+    from .org import units_by_user
     rows = ctx.db.scalars(select(User).where(User.tenant_id == ctx.tenant_id).order_by(User.created_at)).all()
-    return [{"id": u.id, "name": u.name, "email": u.email, "role": u.role, "active": u.is_active} for u in rows]
+    groups = units_by_user(ctx.db, ctx.tenant_id)
+    return [{"id": u.id, "name": u.name, "email": u.email, "role": u.role, "active": u.is_active, "owner": bool(u.is_owner),
+             "units": groups.get(u.id, [])} for u in rows]
 
 
 @router.post("/users")
@@ -369,9 +375,78 @@ def invite(data: InviteIn, ctx: Ctx = Depends(require_roles())):
     u = User(tenant_id=ctx.tenant_id, email=data.email.lower(), name=data.name, role=data.role,
              password_hash=hash_password(data.password) if data.password else _unusable_password())
     ctx.db.add(u)
+    ctx.db.flush()
+    if data.unit_ids:
+        from .org import set_user_units
+        set_user_units(ctx, u.id, data.unit_ids)
     ctx.audit("user.invite", data.email, role=data.role)
     ctx.db.commit()
     return {"id": u.id}
+
+
+@router.delete("/users/{uid}")
+def remove_user(uid: str, ctx: Ctx = Depends(require_roles())):
+    """Remove a person from the company for good. Deals, comments and notes they made stay (their name stays on them as text)."""
+    from sqlalchemy import delete as sqldelete
+    from ..models import McpToken, OAuthCode, OrgMember, OrgUnit
+    u = ctx.db.get(User, uid)
+    if not u or u.tenant_id != ctx.tenant_id:
+        raise HTTPException(404, "User not found.")
+    if u.id == ctx.user.id:
+        raise HTTPException(400, "You can't remove yourself.")
+    if u.is_owner:
+        raise HTTPException(403, "The super admin can't be removed. The super admin can hand the role to someone else first.")
+    if u.role == "admin" and u.is_active and not ctx.db.scalar(select(func.count()).select_from(User).where(
+            User.tenant_id == ctx.tenant_id, User.role == "admin", User.is_active.is_(True), User.id != u.id)):
+        raise HTTPException(400, "Every company needs at least one active admin.")
+    ctx.db.execute(sqldelete(McpToken).where(McpToken.user_id == u.id))
+    ctx.db.execute(sqldelete(OAuthCode).where(OAuthCode.user_id == u.id))
+    ctx.db.execute(sqldelete(OrgMember).where(OrgMember.user_id == u.id))
+    for g in ctx.db.scalars(select(OrgUnit).where(OrgUnit.tenant_id == ctx.tenant_id, OrgUnit.lead_user_id == u.id)):
+        g.lead_user_id = ""
+    ctx.audit("user.remove", u.email)
+    ctx.db.delete(u)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+@router.post("/users/{uid}/make-owner")
+def make_owner(uid: str, ctx: Ctx = Depends(require_roles())):
+    """The super admin hands the super admin role to another active person in the company (who becomes an admin)."""
+    if not ctx.user.is_owner:
+        raise HTTPException(403, "Only the super admin can hand over the super admin role.")
+    u = ctx.db.get(User, uid)
+    if not u or u.tenant_id != ctx.tenant_id:
+        raise HTTPException(404, "User not found.")
+    if u.id == ctx.user.id:
+        return {"ok": True}
+    if not u.is_active:
+        raise HTTPException(400, "Reactivate this person first.")
+    transfer_owner(ctx.db, ctx.tenant_id, u)
+    ctx.audit("user.owner_transfer", u.email, before=ctx.user.email, after=u.email)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+def transfer_owner(db: Session, tid: str, to: User) -> None:
+    for x in db.scalars(select(User).where(User.tenant_id == tid, User.is_owner.is_(True))):
+        x.is_owner = False  # the previous super admin stays an admin
+    to.is_owner, to.role = True, "admin"
+
+
+def ensure_owners(db: Session) -> int:
+    """Workspaces made before super admins existed: the earliest admin (an active one if there is one) becomes super admin."""
+    owned = set(db.scalars(select(User.tenant_id).where(User.is_owner.is_(True))))
+    n = 0
+    for (tid,) in db.execute(select(Tenant.id)):
+        if tid in owned:
+            continue
+        u = db.scalars(select(User).where(User.tenant_id == tid, User.role == "admin")
+                       .order_by(User.is_active.desc(), User.created_at)).first()
+        if u:
+            u.is_owner, n = True, n + 1
+    db.commit()
+    return n
 
 
 @router.patch("/users/{uid}")
@@ -379,6 +454,9 @@ def update_user(uid: str, body: dict, ctx: Ctx = Depends(require_roles())):
     u = ctx.db.get(User, uid)
     if not u or u.tenant_id != ctx.tenant_id:
         raise HTTPException(404, "User not found.")
+    if u.is_owner and (("role" in body and body["role"] != "admin") or ("active" in body and not body["active"])):
+        raise HTTPException(403, "The super admin can't be demoted or disabled. The super admin can hand the role to someone else first."
+                            if u.id == ctx.user.id else "Nobody can demote or disable the super admin.")
     losing_admin = u.role == "admin" and u.is_active and (
         ("role" in body and body["role"] != "admin") or ("active" in body and not body["active"]))
     if losing_admin:

@@ -4,9 +4,9 @@ import { Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { useAuth } from "../lib/auth";
+import { pageOff, useAuth } from "../lib/auth";
 import { prefetchRoute, warmPages } from "../lib/prefetch";
-import { ErrorBoundary, PageLoader } from "./ui";
+import { Empty, ErrorBoundary, PageLoader } from "./ui";
 import LandingAssistant from "./LandingAssistant";
 
 type Item = { to: string; label: string; icon: any; end?: boolean };
@@ -78,9 +78,10 @@ export default function Shell() {
   const ob = company?.onboarding;
   const qc = useQueryClient();
   useEffect(() => { if (user) warmPages({ platformAdmin: !!user.platform_admin }); }, [user?.id]);
-  const { data: due } = useQuery({ queryKey: ["reminders"], queryFn: () => api.get<any>("/calendar/reminders"), enabled: !!user, refetchInterval: 300000 });
+  const off = user?.tenant.disabled_features || [];
+  const { data: due } = useQuery({ queryKey: ["reminders"], queryFn: () => api.get<any>("/calendar/reminders"), enabled: !!user && !off.includes("calendar"), refetchInterval: 300000 });
   const badge: Record<string, { n: number; hot: boolean } | undefined> = { "/app/calendar": due?.count ? { n: due.count, hot: due.overdue > 0 } : undefined };
-  const groups = [...GROUPS];
+  const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !pageOff(user, i.to)) })).filter((g) => g.items.length);
   if (user?.platform_admin) groups[groups.length - 1] = { ...groups[groups.length - 1], items: [...groups[groups.length - 1].items, { to: "/app/platform", label: "Platform console", icon: ShieldCheck, end: false }] };
   const title = TITLES.find(([p]) => loc.pathname.startsWith(p))?.[1] || "Home";
   const initials = (user?.name || "").split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase();
@@ -160,7 +161,7 @@ export default function Shell() {
         {!mini && (
           <div className="min-w-0 leading-tight">
             <div className="text-[13px] font-semibold text-ink truncate">{user?.name}</div>
-            <div className="text-[11.5px] text-ink-muted truncate capitalize">{user?.role}</div>
+            <div className="text-[11.5px] text-ink-muted truncate capitalize">{user?.owner ? "Super admin" : user?.role}</div>
           </div>
         )}
       </div>
@@ -235,10 +236,12 @@ export default function Shell() {
             stays on screen (navigation runs as a transition) instead of flashing a loading screen. */}
         <Suspense fallback={<PageLoader />}>
           <main key={loc.pathname.split("/").slice(0, 3).join("/")} className="flex-1 min-w-0 w-full max-w-[1480px] mx-auto page-enter pb-20 lg:pr-1">
-            <ErrorBoundary resetKey={loc.pathname}><Outlet /></ErrorBoundary>
+            <ErrorBoundary resetKey={loc.pathname}>{pageOff(user, loc.pathname)
+              ? <div className="px-4 lg:px-8 py-10"><Empty title="Turned off for this workspace">Your super admin has turned this off. Ask them to switch it on in Settings → Workspace features.</Empty></div>
+              : <Outlet />}</ErrorBoundary>
           </main>
         </Suspense>
-        {<LandingAssistant mode="workspace" company={company?.name} />}
+        {!off.includes("maahi") && <LandingAssistant mode="workspace" company={company?.name} />}
       </div>
     </div>
   );

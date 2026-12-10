@@ -153,7 +153,7 @@ with TestClient(app) as c:
     people = {p["email"]: p for p in c.get(f"/api/platform/companies/{acme_id}", headers=O).json()["people_list"]}
     admin_id, pres_id = people["admin@acme.example"]["id"], people["pres@acme.example"]["id"]
     r = c.post(f"/api/platform/users/{admin_id}/pause", headers=O)
-    ok("can't pause a company's only admin", r.status_code == 400 and "only active admin" in r.json()["detail"], r.text[:200])
+    ok("can't pause a company's only admin", r.status_code == 400 and ("only active admin" in r.json()["detail"] or "super admin" in r.json()["detail"]), r.text[:200])
     ok("can't remove a company's only admin role", c.post(f"/api/platform/users/{admin_id}/role", json={"role": "viewer"}, headers=O).status_code == 400)
     pres_tok = login("pres@acme.example").json()["token"]
     PR = {"Authorization": "Bearer " + pres_tok}

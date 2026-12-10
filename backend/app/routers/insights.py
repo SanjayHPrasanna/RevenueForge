@@ -138,6 +138,153 @@ def get_graph(deal_id: str | None = None, types: str = "", ctx: Ctx = Depends(cu
     return {**data, "counts": dict(counts), "totals": {"nodes": total_nodes, "edges": total_edges}}
 
 
+_VENDOR = ("google ", "microsoft ", "dell ", "ibm ", "amazon ", "aws ")
+
+
+def _bare(t: str) -> str:
+    """'Google Apigee' -> 'apigee', 'Dell Boomi' -> 'boomi', 'Microsoft Azure' -> 'azure' (for matching product families)."""
+    v = " ".join(str(t).lower().replace("-", " ").split())
+    for p in _VENDOR:
+        if v.startswith(p) and len(v) > len(p) + 2:
+            return v[len(p):]
+    return v
+
+
+@router.get("/graph/star")
+def graph_star(deal_id: str = "", ctx: Ctx = Depends(current_ctx)):
+    """The knowledge graph as a star schema: one row per technology (the hub) with what the company has for it in each
+    dimension (capabilities, people, certifications, case studies, accelerators) and how often RFPs asked for it.
+    Counts and names only: no employee names, no day costs."""
+    from ..models import Accelerator, CaseStudy, Capability, Certification, Deal, Employee, RateCard, Requirement
+    from ..services import knowledge as K
+    tid = ctx.tenant_id
+    canon = lambda t: K.canonical_tech(str(t or "").strip()) if str(t or "").strip() else ""  # noqa: E731
+    rows: dict[str, dict] = {}
+
+    def row(t: str) -> dict:
+        return rows.setdefault(t, {"technology": t, "capabilities": [], "people": 0, "roles": {}, "certifications": [],
+                                   "case_studies": [], "accelerators": [], "asked": 0, "unmet": 0, "deals": set()})
+
+    caps = ctx.db.scalars(select(Capability).where(Capability.tenant_id == tid)).all()
+    cap_techs = {c.id: {canon(t) for t in c.technologies or []} - {""} for c in caps}
+    for c in caps:
+        for t in cap_techs[c.id]:
+            row(t)["capabilities"].append(c.name)
+    roles: dict[str, dict] = {}
+    cert_holders: dict[str, int] = {}
+    emps: list[tuple[str, set[str]]] = []
+    for e in ctx.db.scalars(select(Employee).where(Employee.tenant_id == tid)):
+        role = K.normalize_role(e.role)
+        rd = roles.setdefault(role, {"role": role, "headcount": 0, "skills": Counter(), "certifications": Counter()})
+        rd["headcount"] += 1
+        for cn in e.certifications or []:
+            cn = str(cn).strip()
+            if cn:
+                rd["certifications"][cn] += 1
+                cert_holders[cn.lower()] = cert_holders.get(cn.lower(), 0) + 1
+        skills = {canon((s or {}).get("name") if isinstance(s, dict) else s) for s in e.skills or []} - {""}
+        for t in skills:
+            row(t)
+            rd["skills"][t] += 1
+        emps.append((role, {_bare(t) for t in skills}))
+    certs = ctx.db.scalars(select(Certification).where(Certification.tenant_id == tid)).all()
+    cert_techs = {}
+    for c in certs:
+        cert_techs[c.id] = K.find_technologies(f"{c.name} {c.issuer}")
+        for t in cert_techs[c.id]:
+            row(t)["certifications"].append(c.name)
+    studies = ctx.db.scalars(select(CaseStudy).where(CaseStudy.tenant_id == tid)).all()
+    study_caps: dict[str, list[str]] = {}
+    for cs in studies:
+        techs = {canon(t) for t in cs.technologies or []} - {""}
+        for t in techs:
+            row(t)["case_studies"].append(cs.title)
+        core = techs - K.COMMODITY_TECH
+        study_caps[cs.id] = [c.name for c in caps if (ct := cap_techs[c.id] - K.COMMODITY_TECH) and len(core & ct) >= min(2, len(ct))]
+    accs = ctx.db.scalars(select(Accelerator).where(Accelerator.tenant_id == tid)).all()
+    for a in accs:
+        for t in {canon(t) for t in a.technologies or []} - {""}:
+            row(t)["accelerators"].append(a.name)
+
+    # Whole company: only what is in the knowledge library. A deal: only the technologies that deal's RFP asks for.
+    asked_in_deal: set[str] = set()
+    q = select(Requirement).join(Deal, Deal.id == Requirement.deal_id).where(Deal.tenant_id == tid, Deal.id == deal_id)
+    for r in (ctx.db.scalars(q) if deal_id else []):
+        if r.category == "Commercial" or r.match_status == "confirm":
+            continue
+        for t in {canon(t) for t in r.technologies or []} - {""} - K.COMMODITY_TECH:
+            x = row(t)
+            x["asked"] += 1
+            x["deals"].add(r.deal_id)
+            asked_in_deal.add(t)
+            if r.match_status in ("gap", "partial"):
+                x["unmet"] += 1
+
+    # People count for a technology includes its product family: "Boomi" counts everyone skilled in "Boomi AtomSphere",
+    # "Microsoft Azure" everyone in "Azure Data Factory". A more specific skill never counts toward an unrelated one.
+    for t, x in rows.items():
+        b = _bare(t)
+        for role, sk in emps:
+            if any(v == b or v.startswith(b + " ") for v in sk):
+                x["people"] += 1
+                x["roles"][role] = x["roles"].get(role, 0) + 1
+
+    def status(x: dict) -> str:
+        """Plain words for what the company has. Proven: people and a past project. Covered: people and a capability or
+        certificate. Skills only: people, nothing else on record. No people: on paper only. Gap: RFPs ask, nothing on record."""
+        if not x["people"] and not x["capabilities"] and not x["case_studies"] and (x["asked"] or not (x["certifications"] or x["accelerators"])):
+            return "Gap"
+        if x["people"] and x["case_studies"]:
+            return "Proven"
+        if x["people"] and (x["capabilities"] or x["certifications"]):
+            return "Covered"
+        if x["people"]:
+            return "Skills only"
+        return "No people"
+
+    out = []
+    for t, x in rows.items():
+        if deal_id and t not in asked_in_deal:
+            continue
+        out.append({"technology": t, "status": status(x), "capabilities": sorted(set(x["capabilities"])), "people": x["people"],
+                    "roles": [{"role": k, "people": v} for k, v in sorted(x["roles"].items(), key=lambda kv: -kv[1])],
+                    "certifications": sorted(set(x["certifications"])), "case_studies": sorted(set(x["case_studies"])),
+                    "accelerators": sorted(set(x["accelerators"])), "asked": x["asked"], "unmet": x["unmet"], "deals": len(x["deals"])})
+    out.sort(key=lambda r: (-r["asked"], {"Gap": 0, "No people": 1, "Skills only": 2, "Covered": 3, "Proven": 4}[r["status"]], r["technology"].lower()))
+    rates = {}
+    for rc in ctx.db.scalars(select(RateCard).where(RateCard.tenant_id == tid)):
+        rates.setdefault(K.normalize_role(rc.role), []).append({"location": rc.location, "day_rate": rc.day_rate, "currency": rc.currency})
+    tables = {
+        "capabilities": [{"name": c.name, "service_line": c.service_line, "technologies": sorted(cap_techs[c.id]),
+                          "case_studies": [cs.title for cs in studies if c.name in study_caps.get(cs.id, [])]} for c in caps],
+        "roles": [{"role": r["role"], "headcount": r["headcount"], "top_skills": [s for s, _ in r["skills"].most_common(6)],
+                   "certifications": [c for c, _ in r["certifications"].most_common(4)], "rates": rates.get(r["role"], [])}
+                  for r in sorted(roles.values(), key=lambda r: -r["headcount"])],
+        "certifications": [{"name": c.name, "kind": c.kind, "issuer": c.issuer, "technologies": cert_techs[c.id],
+                            "holders": cert_holders.get(c.name.lower(), 0)} for c in certs],
+        "case_studies": [{"title": cs.title, "industry": cs.industry, "technologies": sorted({canon(t) for t in cs.technologies or []} - {""}),
+                          "proves": study_caps.get(cs.id, [])} for cs in studies],
+        "accelerators": [{"name": a.name, "saving": a.effort_saving_pct, "technologies": sorted({canon(t) for t in a.technologies or []} - {""})} for a in accs],
+    }
+    if deal_id:  # every table narrowed to what touches this RFP's technologies
+        want = {_bare(t) for t in asked_in_deal}
+        hit = lambda techs: any(_bare(t) in want or any(_bare(t).startswith(w + " ") for w in want) for t in techs)  # noqa: E731
+        tables["capabilities"] = [x for x in tables["capabilities"] if hit(x["technologies"])]
+        tables["certifications"] = [x for x in tables["certifications"] if hit(x["technologies"])]
+        tables["case_studies"] = [x for x in tables["case_studies"] if hit(x["technologies"])]
+        tables["accelerators"] = [x for x in tables["accelerators"] if hit(x["technologies"])]
+        rel_roles = {r["role"] for x in out for r in x["roles"]}
+        tables["roles"] = [x for x in tables["roles"] if x["role"] in rel_roles]
+        people = sum(1 for _, sk in emps if any(v in want or any(v.startswith(w + " ") for w in want) for v in sk))
+    else:
+        people = sum(r["headcount"] for r in roles.values())
+    counts = {"technologies": len(out), "capabilities": len(tables["capabilities"]), "people": people,
+              "roles": len(tables["roles"]), "certifications": len(tables["certifications"]), "case_studies": len(tables["case_studies"]),
+              "accelerators": len(tables["accelerators"]), "requirements": sum(r["asked"] for r in out)}
+    return {"rows": out, "tables": tables, "counts": counts, "scope": "deal" if deal_id else "company",
+            "status_counts": dict(Counter(r["status"] for r in out))}
+
+
 @router.get("/graph/node")
 def node_detail(key: str, ctx: Ctx = Depends(current_ctx)):
     n = ctx.db.scalar(select(GraphNode).where(GraphNode.tenant_id == ctx.tenant_id, GraphNode.key == key))

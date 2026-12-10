@@ -1,10 +1,12 @@
 """Platform console: the server operator's view across every company.
 
 Who: only the people listed in PLATFORM_ADMINS (Azure setting), signed in with their normal account.
-What they see: companies, their people (name, email, role, activity), counts, AI usage, system health and security events.
-What they never see: any company's deals, requirements, library entries, files, proposals or Maahi conversations; only
-how many there are. What they can do: pause or reactivate a company or a person, change a role, and sign someone out
-everywhere. Every one of those actions is recorded, in the company's own audit trail too.
+What they see: companies, their people (name, email, role, activity), counts, AI usage, system health and security events,
+and, for clean-up, the list of a company's deals and projects (name, status and dates; confidential client names stay masked).
+They never see requirements, library entries, files, proposals or Maahi conversations.
+What they can do: create, edit, pause, reactivate or delete a company; add, edit, move, pause, reset, sign out or delete a
+person; change roles; delete deals and projects; clear library sections; manage a company's COE/BU groups; reset a company's
+own AI key; refresh or clear the opportunity feed. Every action is recorded, in the company's own audit trail too.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ from sqlalchemy import func, select
 from ..config import OUTPUT_DIR, UPLOAD_DIR, settings
 from ..models import (Accelerator, AiUsage, AuditLog, Award, CaseStudy, Capability, Certification, Deal, Employee, RateCard,
                       Tender, TenderSource, Tenant, User)
-from ..security import Ctx, current_ctx
+from ..security import Ctx, current_ctx, hash_password
 from ..services import ai_settings, company_ai, errlog, llm
 
 router = APIRouter(prefix="/api/platform", tags=["platform"])
@@ -35,6 +37,14 @@ SECURITY_ACTIONS = {
     "platform.company_reactivate": "Platform: company reactivated", "platform.user_suspend": "Platform: person paused",
     "platform.user_reactivate": "Platform: person reactivated", "platform.user_role": "Platform: role changed",
     "platform.user_signout": "Platform: signed out everywhere",
+    "platform.company_create": "Platform: company created", "platform.company_edit": "Platform: company details changed",
+    "platform.user_add": "Platform: person added", "platform.user_edit": "Platform: person's details changed",
+    "platform.user_password": "Platform: temporary password set", "platform.user_delete": "Platform: person deleted",
+    "platform.user_move": "Platform: person moved to another company", "platform.deal_delete": "Platform: deal deleted",
+    "platform.project_delete": "Platform: project deleted", "platform.library_clear": "Platform: library section cleared",
+    "platform.org_delete": "Platform: group removed", "platform.owner_transfer": "Platform: super admin changed",
+    "user.owner_transfer": "Super admin handed over", "user.remove": "Person removed", "platform.ai_reset": "Platform: company AI reset to server default",
+    "platform.radar_refresh": "Platform: opportunities refreshed", "platform.radar_clear": "Platform: all opportunities cleared",
 }
 SAFE_DETAIL = ("method", "reason", "before", "after", "role", "provider")  # detail fields shown; nothing else leaves a company
 
@@ -228,7 +238,8 @@ def company(tid: str, days: int = 30, ctx: Ctx = Depends(platform_ctx)):
                          "sso": "Google" if u.google_sub else "Microsoft" if u.ms_oid else "Password",
                          "last_active": _utc(u.last_seen_at).isoformat() if u.last_seen_at else "",
                          "added": _utc(u.created_at).isoformat() if u.created_at else "",
-                         "platform_admin": ai_settings.is_platform_admin(u.email), "is_me": u.id == ctx.user.id} for u in users],
+                         "platform_admin": ai_settings.is_platform_admin(u.email), "is_me": u.id == ctx.user.id,
+                         "owner": bool(u.is_owner)} for u in users],
         "series": list(series.values()),
         "ai_models": [{"provider": p, "model": m, "calls": v[0], "failures": v[1], "tokens": v[2],
                        "avg_seconds": round(v[3] / v[0] / 1000, 1) if v[0] else 0} for (p, m), v in sorted(models.items(), key=lambda x: -x[1][0])],
@@ -273,6 +284,11 @@ def _user(ctx: Ctx, uid: str) -> User:
     return u
 
 
+def _not_owner(u: User, what: str) -> None:
+    if u.is_owner:
+        raise HTTPException(400, f"This is the company's super admin. Make someone else super admin first, then {what}.")
+
+
 def _other_active_admins(ctx: Ctx, u: User) -> int:
     return ctx.db.scalar(select(func.count()).select_from(User).where(
         User.tenant_id == u.tenant_id, User.role == "admin", User.is_active.is_(True), User.id != u.id)) or 0
@@ -283,6 +299,7 @@ def pause_user(uid: str, ctx: Ctx = Depends(platform_ctx)):
     u = _user(ctx, uid)
     if u.id == ctx.user.id:
         raise HTTPException(400, "You can't pause your own account.")
+    _not_owner(u, "pause this person")
     if u.role == "admin" and u.is_active and not _other_active_admins(ctx, u):
         raise HTTPException(400, "This is the company's only active admin. Pause the whole company instead, or make someone else admin first.")
     u.is_active = False
@@ -306,11 +323,27 @@ def change_role(uid: str, body: dict, ctx: Ctx = Depends(platform_ctx)):
     role = str((body or {}).get("role") or "")
     if role not in ROLES:
         raise HTTPException(400, f"Role must be one of: {', '.join(ROLES)}.")
+    if role != "admin":
+        _not_owner(u, "change this role")
     if u.role == "admin" and role != "admin" and u.is_active and not _other_active_admins(ctx, u):
         raise HTTPException(400, "Every company needs at least one active admin. Make someone else admin first.")
     if role != u.role:
         _record(ctx, u.tenant_id, "platform.user_role", u.email, before=u.role, after=role)
         u.role = role
+        ctx.db.commit()
+    return {"ok": True}
+
+
+@router.post("/users/{uid}/make-owner")
+def make_owner(uid: str, ctx: Ctx = Depends(platform_ctx)):
+    """Make this person their company's super admin (e.g. the creator left). The previous super admin stays an admin."""
+    from .auth import transfer_owner
+    u = _user(ctx, uid)
+    if not u.is_active:
+        raise HTTPException(400, "Reactivate this person first.")
+    if not u.is_owner:
+        transfer_owner(ctx.db, u.tenant_id, u)
+        _record(ctx, u.tenant_id, "platform.owner_transfer", u.email)
         ctx.db.commit()
     return {"ok": True}
 
@@ -472,3 +505,366 @@ def email_test(ctx: Ctx = Depends(platform_ctx)):
     except Exception as e:
         return {"ok": False, "to": ctx.user.email, "reason": notify.explain(e)}
     return {"ok": True, "to": ctx.user.email}
+
+
+# --------------------------------------------------------------------------- full control (platform admins only)
+def _tenant(ctx: Ctx, tid: str) -> Tenant:
+    t = ctx.db.get(Tenant, tid)
+    if not t:
+        raise HTTPException(404, "Company not found.")
+    return t
+
+
+def _email_free(ctx: Ctx, email: str, except_id: str = "") -> str:
+    import re
+    email = (email or "").strip().lower()
+    if not re.fullmatch(r"[^@\s]{1,100}@[^@\s]{1,100}\.[^@\s]{2,30}", email):
+        raise HTTPException(400, "Enter a valid email address.")
+    hit = ctx.db.scalar(select(User.id).where(func.lower(User.email) == email))
+    if hit and hit != except_id:
+        raise HTTPException(409, "Someone already uses this email.")
+    return email
+
+
+def _password(pw: str) -> str:
+    pw = str(pw or "")
+    if pw and (len(pw) < 8 or len(pw) > 200):
+        raise HTTPException(400, "Passwords need 8 to 200 characters.")
+    return pw
+
+
+def _no_password() -> str:
+    import secrets
+    return hash_password(secrets.token_urlsafe(32))  # signs in with Google/Microsoft, or after a password is set
+
+
+def _text(body: dict, key: str, n: int) -> str:
+    return " ".join(str(body.get(key) or "").split())[:n]
+
+
+@router.post("/companies")
+def create_company(body: dict, ctx: Ctx = Depends(platform_ctx)):
+    """A new company with its first admin. Leave the password empty if they'll sign in with Google or Microsoft."""
+    from .auth import DEFAULT_SETTINGS, _slug
+    body = body if isinstance(body, dict) else {}
+    name, admin = _text(body, "name", 200), _text(body, "admin_name", 200)
+    if len(name) < 2 or len(admin) < 2:
+        raise HTTPException(400, "Give the company name and the admin's name.")
+    email, pw = _email_free(ctx, body.get("admin_email")), _password(body.get("password"))
+    t = Tenant(name=name, slug=_slug(ctx.db, name), industry=_text(body, "industry", 120), website=_text(body, "website", 200),
+               headquarters=_text(body, "headquarters", 120), settings=dict(DEFAULT_SETTINGS), onboarding={}, kind="vendor")
+    ctx.db.add(t)
+    ctx.db.flush()
+    ctx.db.add(User(tenant_id=t.id, email=email, name=admin, role="admin", is_owner=True,
+                    password_hash=hash_password(pw) if pw else _no_password()))
+    _record(ctx, t.id, "platform.company_create", name)
+    ctx.db.commit()
+    return {"id": t.id}
+
+
+COMPANY_FIELDS = {"name": 200, "industry": 120, "website": 200, "headquarters": 120, "founded": 10, "currency": 8, "about": 4000}
+
+
+@router.patch("/companies/{tid}")
+def edit_company(tid: str, body: dict, ctx: Ctx = Depends(platform_ctx)):
+    t = _tenant(ctx, tid)
+    body = body if isinstance(body, dict) else {}
+    changed = []
+    for k, n in COMPANY_FIELDS.items():
+        if k in body:
+            v = str(body.get(k) or "").strip()[:n] if k == "about" else _text(body, k, n)
+            if k == "name" and len(v) < 2:
+                raise HTTPException(400, "A company name needs at least 2 characters.")
+            if k == "currency":
+                v = v.upper()
+            if getattr(t, k) != v:
+                setattr(t, k, v)
+                changed.append(k)
+    if "headcount" in body:
+        try:
+            hc = max(0, min(int(body.get("headcount") or 0), 10_000_000))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Headcount must be a number.")
+        if hc != t.headcount:
+            t.headcount = hc
+            changed.append("headcount")
+    if changed:
+        _record(ctx, t.id, "platform.company_edit", t.name, after=", ".join(changed))
+        ctx.db.commit()
+    return {"ok": True, "changed": changed}
+
+
+@router.post("/companies/{tid}/delete")
+def delete_company(tid: str, body: dict, ctx: Ctx = Depends(platform_ctx)):
+    """Permanently delete a company and everything in it. The platform admin types the company name to confirm."""
+    from .company_data import wipe_company
+    t = _tenant(ctx, tid)
+    if t.id == ctx.tenant_id:
+        raise HTTPException(400, "You can't delete your own company from the console: you would delete your own account.")
+    if str((body or {}).get("confirm_name") or "").strip() != t.name.strip():
+        raise HTTPException(400, "Type the company name exactly as shown to confirm.")
+    if ctx.db.scalar(select(Deal.id).where(Deal.tenant_id == t.id, Deal.status == "processing").limit(1)):
+        raise HTTPException(409, "A deal is still being processed. Wait until it finishes, or pause the company first.")
+    counts = wipe_company(ctx.db, t, by=ctx.user.email)
+    return {"deleted": True, "rows": sum(counts.values())}
+
+
+@router.post("/companies/{tid}/ai-reset")
+def reset_company_ai(tid: str, ctx: Ctx = Depends(platform_ctx)):
+    """Remove the company's own AI provider and keys; it goes back to the server's default AI."""
+    t = _tenant(ctx, tid)
+    st = dict(t.settings or {})
+    st.pop("ai", None)
+    t.settings = st
+    _record(ctx, t.id, "platform.ai_reset", t.name)
+    ctx.db.commit()
+    llm.invalidate_tenant(t.id)
+    return {"ok": True}
+
+
+# ---- people
+@router.post("/companies/{tid}/users")
+def add_person(tid: str, body: dict, ctx: Ctx = Depends(platform_ctx)):
+    t = _tenant(ctx, tid)
+    body = body if isinstance(body, dict) else {}
+    name = _text(body, "name", 200)
+    if len(name) < 2:
+        raise HTTPException(400, "Give the person's name.")
+    role = str(body.get("role") or "presales")
+    if role not in ROLES:
+        raise HTTPException(400, f"Role must be one of: {', '.join(ROLES)}.")
+    email, pw = _email_free(ctx, body.get("email")), _password(body.get("password"))
+    u = User(tenant_id=t.id, email=email, name=name, role=role, password_hash=hash_password(pw) if pw else _no_password())
+    ctx.db.add(u)
+    _record(ctx, t.id, "platform.user_add", email, role=role)
+    ctx.db.commit()
+    return {"id": u.id}
+
+
+@router.patch("/users/{uid}")
+def edit_person(uid: str, body: dict, ctx: Ctx = Depends(platform_ctx)):
+    u = _user(ctx, uid)
+    body = body if isinstance(body, dict) else {}
+    before = u.email
+    changed = []
+    if "name" in body:
+        name = _text(body, "name", 200)
+        if len(name) < 2:
+            raise HTTPException(400, "A name needs at least 2 characters.")
+        if name != u.name:
+            u.name = name
+            changed.append("name")
+    if "email" in body:
+        email = _email_free(ctx, body.get("email"), except_id=u.id)
+        if email != u.email:
+            u.email = email
+            u.google_sub = u.ms_oid = None  # a different mailbox: the old Google/Microsoft link no longer applies
+            u.tokens_after = datetime.now(timezone.utc).replace(microsecond=0)
+            changed.append("email")
+    if changed:
+        _record(ctx, u.tenant_id, "platform.user_edit", before, after=", ".join(changed))
+        ctx.db.commit()
+    return {"ok": True, "changed": changed}
+
+
+@router.post("/users/{uid}/password")
+def set_password(uid: str, body: dict, ctx: Ctx = Depends(platform_ctx)):
+    """Set a temporary password (the platform admin passes it to the person) and sign them out everywhere."""
+    u = _user(ctx, uid)
+    pw = _password((body or {}).get("password"))
+    if not pw:
+        raise HTTPException(400, "Type the temporary password.")
+    u.password_hash = hash_password(pw)
+    if u.id != ctx.user.id:
+        u.tokens_after = datetime.now(timezone.utc).replace(microsecond=0)
+    _record(ctx, u.tenant_id, "platform.user_password", u.email)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+def _drop_access(ctx: Ctx, u: User) -> None:
+    from sqlalchemy import delete
+    from ..models import McpToken, OAuthCode, OrgMember, OrgUnit
+    ctx.db.execute(delete(McpToken).where(McpToken.user_id == u.id))
+    ctx.db.execute(delete(OAuthCode).where(OAuthCode.user_id == u.id))
+    ctx.db.execute(delete(OrgMember).where(OrgMember.user_id == u.id))
+    for g in ctx.db.scalars(select(OrgUnit).where(OrgUnit.lead_user_id == u.id)):
+        g.lead_user_id = ""
+
+
+@router.delete("/users/{uid}")
+def delete_person(uid: str, ctx: Ctx = Depends(platform_ctx)):
+    """Remove a person for good. Deals and notes they made stay with the company (their name stays on them as text)."""
+    u = _user(ctx, uid)
+    if u.id == ctx.user.id:
+        raise HTTPException(400, "You can't delete your own account.")
+    _not_owner(u, "delete this person")
+    if u.role == "admin" and u.is_active and not _other_active_admins(ctx, u):
+        raise HTTPException(400, "This is the company's only active admin. Make someone else admin first, or delete the whole company.")
+    _drop_access(ctx, u)
+    _record(ctx, u.tenant_id, "platform.user_delete", u.email)
+    ctx.db.delete(u)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+@router.post("/users/{uid}/move")
+def move_person(uid: str, body: dict, ctx: Ctx = Depends(platform_ctx)):
+    """Move a person to another company (e.g. they signed up separately by mistake). They are signed out everywhere."""
+    u = _user(ctx, uid)
+    t = _tenant(ctx, str((body or {}).get("tenant_id") or ""))
+    if t.id == u.tenant_id:
+        return {"ok": True}
+    if u.id == ctx.user.id:
+        raise HTTPException(400, "You can't move your own account.")
+    _not_owner(u, "move this person")
+    if u.role == "admin" and u.is_active and not _other_active_admins(ctx, u):
+        raise HTTPException(400, "This is the company's only active admin. Make someone else admin first.")
+    role = str((body or {}).get("role") or u.role)
+    if role not in ROLES:
+        raise HTTPException(400, "Unknown role.")
+    old = u.tenant_id
+    _drop_access(ctx, u)
+    u.tenant_id, u.role = t.id, role
+    u.tokens_after = datetime.now(timezone.utc).replace(microsecond=0)
+    _record(ctx, old, "platform.user_move", u.email, after=t.name)
+    _record(ctx, t.id, "platform.user_move", u.email, after=t.name, role=role)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+# ---- a company's data, for clean-up
+def _deal_label(d: Deal) -> tuple[str, str]:
+    """Name and client as the company's own people would see them: the alias for confidential deals."""
+    name, client = d.name or "", d.client_name or ""
+    if d.confidential:
+        alias = d.client_alias or "Client"
+        for real in [client, *(d.client_aliases or [])]:
+            if real and len(real) > 2:
+                import re
+                name = re.sub(re.escape(real), alias, name, flags=re.I)
+        client = alias
+    return name, client
+
+
+@router.get("/companies/{tid}/data")
+def company_data(tid: str, ctx: Ctx = Depends(platform_ctx)):
+    from ..models import OrgCategory, OrgMember, OrgUnit, Project
+    from .library import MODEL
+    t = _tenant(ctx, tid)
+    deals = ctx.db.scalars(select(Deal).where(Deal.tenant_id == t.id).order_by(Deal.created_at.desc())).all()
+    projects = ctx.db.scalars(select(Project).where(Project.tenant_id == t.id).order_by(Project.created_at.desc())).all()
+    per_unit = dict(ctx.db.execute(select(OrgMember.unit_id, func.count()).where(OrgMember.tenant_id == t.id).group_by(OrgMember.unit_id)).all())
+    cats = ctx.db.scalars(select(OrgCategory).where(OrgCategory.tenant_id == t.id).order_by(OrgCategory.created_at)).all()
+    units = ctx.db.scalars(select(OrgUnit).where(OrgUnit.tenant_id == t.id).order_by(OrgUnit.name)).all()
+    return {
+        "profile": {k: getattr(t, k) for k in (*COMPANY_FIELDS, "headcount")},
+        "deals": [{"id": d.id, "name": _deal_label(d)[0], "client": _deal_label(d)[1], "status": d.status, "due_date": d.due_date,
+                   "created_at": _utc(d.created_at).isoformat() if d.created_at else ""} for d in deals],
+        "projects": [{"id": p.id, "name": p.name, "client": p.client_name, "status": p.status,
+                      "created_at": _utc(p.created_at).isoformat() if p.created_at else ""} for p in projects],
+        "library": {k: ctx.db.scalar(select(func.count()).select_from(M).where(M.tenant_id == t.id)) or 0 for k, M in MODEL.items()},
+        "groups": [{"id": c.id, "name": c.name, "units": [{"id": u.id, "name": u.name, "members": per_unit.get(u.id, 0)}
+                                                          for u in units if u.category_id == c.id]} for c in cats],
+        "has_own_ai": bool((t.settings or {}).get("ai", {}).get("provider") not in (None, "", "default")),
+    }
+
+
+@router.delete("/companies/{tid}/deals/{did}")
+def delete_deal(tid: str, did: str, ctx: Ctx = Depends(platform_ctx)):
+    from sqlalchemy import delete
+    from ..models import GraphEdge, GraphNode
+    t = _tenant(ctx, tid)
+    d = ctx.db.get(Deal, did)
+    if not d or d.tenant_id != t.id:
+        raise HTTPException(404, "Deal not found.")
+    if d.status == "processing":
+        raise HTTPException(409, "This deal is being processed right now. Try again when it finishes.")
+    keys = [n.key for n in ctx.db.scalars(select(GraphNode).where(GraphNode.tenant_id == t.id)) if (n.props or {}).get("deal_id") == d.id]
+    if keys:
+        ctx.db.execute(delete(GraphEdge).where(GraphEdge.tenant_id == t.id, (GraphEdge.src.in_(keys)) | (GraphEdge.dst.in_(keys))))
+        ctx.db.execute(delete(GraphNode).where(GraphNode.tenant_id == t.id, GraphNode.key.in_(keys)))
+    _record(ctx, t.id, "platform.deal_delete", _deal_label(d)[0][:200])
+    ctx.db.delete(d)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+@router.delete("/companies/{tid}/projects/{pid}")
+def delete_project(tid: str, pid: str, ctx: Ctx = Depends(platform_ctx)):
+    from sqlalchemy import delete
+    from ..models import Project, ProjectItem
+    t = _tenant(ctx, tid)
+    p = ctx.db.get(Project, pid)
+    if not p or p.tenant_id != t.id:
+        raise HTTPException(404, "Project not found.")
+    ctx.db.execute(delete(ProjectItem).where(ProjectItem.project_id == p.id))
+    _record(ctx, t.id, "platform.project_delete", p.name[:200])
+    ctx.db.delete(p)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+@router.delete("/companies/{tid}/library/{kind}")
+def clear_library(tid: str, kind: str, ctx: Ctx = Depends(platform_ctx)):
+    """Empty one library section (e.g. all rates). The company's knowledge graph is rebuilt without them."""
+    from sqlalchemy import delete
+    from ..services import graph
+    from .library import MODEL
+    t = _tenant(ctx, tid)
+    if kind not in MODEL:
+        raise HTTPException(404, "Unknown library section.")
+    n = ctx.db.execute(delete(MODEL[kind]).where(MODEL[kind].tenant_id == t.id)).rowcount or 0
+    ctx.db.flush()
+    graph.rebuild_company_graph(ctx.db, t.id)
+    _record(ctx, t.id, "platform.library_clear", kind, after=f"{n} removed")
+    ctx.db.commit()
+    return {"ok": True, "removed": n}
+
+
+@router.delete("/companies/{tid}/groups/{gid}")
+def delete_group(tid: str, gid: str, ctx: Ctx = Depends(platform_ctx)):
+    """Remove a COE/BU category (with its groups) or a single group."""
+    from sqlalchemy import delete
+    from ..models import OrgCategory, OrgMember, OrgUnit
+    t = _tenant(ctx, tid)
+    c = ctx.db.get(OrgCategory, gid)
+    if c and c.tenant_id == t.id:
+        ids = list(ctx.db.scalars(select(OrgUnit.id).where(OrgUnit.category_id == c.id)))
+        if ids:
+            ctx.db.execute(delete(OrgMember).where(OrgMember.unit_id.in_(ids)))
+            ctx.db.execute(delete(OrgUnit).where(OrgUnit.id.in_(ids)))
+        _record(ctx, t.id, "platform.org_delete", c.name)
+        ctx.db.delete(c)
+    else:
+        u = ctx.db.get(OrgUnit, gid)
+        if not u or u.tenant_id != t.id:
+            raise HTTPException(404, "Group not found.")
+        ctx.db.execute(delete(OrgMember).where(OrgMember.unit_id == u.id))
+        _record(ctx, t.id, "platform.org_delete", u.name)
+        ctx.db.delete(u)
+    ctx.db.commit()
+    return {"ok": True}
+
+
+# ---- opportunity feed (shared by every company)
+@router.post("/radar/refresh")
+def radar_refresh(ctx: Ctx = Depends(platform_ctx)):
+    from ..services import tender_feeds
+    started = tender_feeds.refresh_in_background()
+    _record(ctx, ctx.tenant_id, "platform.radar_refresh", "RFPMart")
+    ctx.db.commit()
+    return {"ok": True, "message": "Reading RFPMart now. It takes a minute." if started else "A refresh is already running."}
+
+
+@router.post("/radar/clear")
+def radar_clear(ctx: Ctx = Depends(platform_ctx)):
+    """Remove every stored opportunity and fit score (every company); the next refresh reads RFPMart afresh."""
+    from sqlalchemy import delete
+    from ..models import TenderFit
+    fits = ctx.db.execute(delete(TenderFit)).rowcount or 0
+    n = ctx.db.execute(delete(Tender)).rowcount or 0
+    ctx.db.execute(delete(TenderSource))
+    _record(ctx, ctx.tenant_id, "platform.radar_clear", "all opportunities", after=f"{n} removed")
+    ctx.db.commit()
+    return {"ok": True, "removed": n, "fits_removed": fits}
