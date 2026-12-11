@@ -47,7 +47,7 @@ with TestClient(app) as c:
     from app.models import Tender
     with SessionLocal() as db:
         for i in range(3000):
-            db.add(Tender(source="ted", source_id=f"T{i}", title=f"Tender {i} integration platform " + "x" * 300, description="API gateway " * 80,
+            db.add(Tender(source="rfpmart", source_id=f"T{i}", title=f"Tender {i} integration platform " + "x" * 300, description="API gateway " * 80,
                           language="en", deadline=datetime.now(timezone.utc) + timedelta(days=20), published=datetime.now(timezone.utc)))
         db.commit()
     print(json.dumps({"caps": len(c.get("/api/library/capabilities", headers=h).json()), "reqs": c.get(f"/api/deals/{d['id']}", headers=h).json()["requirement_count"]}))

@@ -71,13 +71,13 @@ with TestClient(app, raise_server_exceptions=False) as c:
     from app.db import SessionLocal
     from app.models import Tender, AuditLog, Tenant, User, Deal
     with SessionLocal() as db:
-        db.add(Tender(source="uk_fts", source_id="LIC-1", title="Integration platform", description="API gateway", language="en",
+        db.add(Tender(source="rfpmart", source_id="LIC-1", title="Integration platform", description="API gateway", language="en",
                       deadline=datetime.now(timezone.utc) + timedelta(days=9), published=datetime.now(timezone.utc)))
         db.commit()
     items = c.get("/api/radar", headers=A).json()
     items = items.get("items", items) if isinstance(items, dict) else items
     tt = next(x for x in items if x["title"] == "Integration platform")
-    ok("tender carries its licence", tt["licence"] == "Open Government Licence v3.0" and "Open Government Licence" in tt["attribution"])
+    ok("tender carries its licence", tt["licence"].startswith("RFPMart") and "RFPMart" in tt["attribution"], str(tt)[:200])
 
     # ------------------------------------------------------------------ free-tier confirmation
     real_ft = llm.free_tier

@@ -21,7 +21,17 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from .tender_feeds import (COUNTRY_NAME, ISO3_TO_2, TED_CPV, _clean, _date, _first, _lang_text, _num, region_for)
+from .tender_feeds import (COUNTRY_NAME, _clean, _date, _first, _lang_text, _num, region_for)
+
+# The radar now reads RFPMart only, so these award readers are switched off (enabled() is empty); kept for later use.
+TED_CPV = ["72000000", "48000000", "73000000", "79400000", "64200000", "32400000", "30200000", "80500000"]
+ISO3_TO_2 = {
+    "AUT": "AT", "BEL": "BE", "BGR": "BG", "HRV": "HR", "CYP": "CY", "CZE": "CZ", "DNK": "DK", "EST": "EE", "FIN": "FI", "FRA": "FR",
+    "DEU": "DE", "GRC": "GR", "HUN": "HU", "IRL": "IE", "ITA": "IT", "LVA": "LV", "LTU": "LT", "LUX": "LU", "MLT": "MT", "NLD": "NL",
+    "POL": "PL", "PRT": "PT", "ROU": "RO", "SVK": "SK", "SVN": "SI", "ESP": "ES", "SWE": "SE", "NOR": "NO", "ISL": "IS", "LIE": "LI",
+    "CHE": "CH", "GBR": "GB", "MKD": "MK", "SRB": "RS", "MNE": "ME", "ALB": "AL", "BIH": "BA", "MDA": "MD", "UKR": "UA", "GEO": "GE",
+    "TUR": "TR", "USA": "US", "CAN": "CA",
+}
 
 log = logging.getLogger("revenueforge")
 

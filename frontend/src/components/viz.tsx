@@ -209,6 +209,7 @@ export function PriceLadder({ cost, floorMargin, scenarios, selected, list, fmt,
   fmt: (v: number) => string; onPick?: (name: string) => void;
 }) {
   const { show, hide } = useTip();
+  if (!scenarios?.length || !cost) return null;
   const floor = cost / (1 - floorMargin / 100);
   const hi = Math.max(list || 0, ...scenarios.map((s) => s.price)) * 1.06;
   const lo = cost * 0.82;
@@ -322,7 +323,7 @@ export function Gantt({ phases, months, milestones = [] }: { phases: { name: str
 export function TeamBars({ team }: { team: { role: string; fte: number; location: string; unfilled?: number }[] }) {
   const { show, hide } = useTip();
   const byRole = new Map<string, { on: number; off: number; open: number }>();
-  team.forEach((t) => {
+  (team || []).forEach((t) => {
     const r = byRole.get(t.role) || { on: 0, off: 0, open: 0 };
     if (/onsite/i.test(t.location)) r.on += t.fte; else r.off += t.fte;
     r.open += t.unfilled || 0;

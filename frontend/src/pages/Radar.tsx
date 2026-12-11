@@ -96,11 +96,13 @@ function Sources() {
             </ul>
           </div>
           <div>
-            <div className="font-semibold mb-2">Not covered</div>
-            <ul className="space-y-2">
-              {data.not_covered.map((n: any) => <li key={n.where}><span className="font-medium">{n.where}:</span> <span className="text-ink-muted">{n.why}</span></li>)}
-            </ul>
-            <div className="mt-4 rounded-lg bg-paper px-3 py-2.5 text-[12.5px] text-ink-soft flex gap-2">
+            {data.not_covered?.length > 0 && <>
+              <div className="font-semibold mb-2">Not covered</div>
+              <ul className="space-y-2 mb-4">
+                {data.not_covered.map((n: any) => <li key={n.where}><span className="font-medium">{n.where}:</span> <span className="text-ink-muted">{n.why}</span></li>)}
+              </ul>
+            </>}
+            <div className=" rounded-lg bg-paper px-3 py-2.5 text-[12.5px] text-ink-soft flex gap-2">
               <Info className="h-4 w-4 shrink-0 text-brand-600 mt-0.5" />
               <span>Fit scores compare the notice summary with your own library (capabilities, case studies, accelerators, skills and certificates). No AI is used and nothing is adjusted to look better. Read the full tender documents before deciding to bid.</span>
             </div>
@@ -170,7 +172,7 @@ function Detail({ id, onClose, onStart }: { id: string; onClose: () => void; onS
         <div className="min-w-0 flex-1">
           <div className="text-[12px] text-ink-muted">{t.source_name} · {t.notice_type || "Tender"}</div>
           <h2 className="font-bold text-[14px] leading-snug mt-0.5">{t.title}</h2>
-          <div className="text-[12.5px] text-ink-muted mt-1">{t.buyer} · {t.country}{t.region && t.region !== t.country ? `, ${t.region}` : ""}</div>
+          <div className="text-[12.5px] text-ink-muted mt-1">{[t.buyer, t.country + (t.region && t.region !== t.country ? `, ${t.region}` : "")].filter(Boolean).join(" · ")}</div>
         </div>
         <button className="btn-ghost h-8 px-2" onClick={onClose} aria-label="Close detail"><X className="h-4 w-4" /></button>
       </div>

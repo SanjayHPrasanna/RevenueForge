@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import { AlertCircle, CheckCircle2, FileUp, Loader2, X } from "lucide-react";
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import React, { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { CAT_STYLE, MATCH_LABEL, MATCH_STYLE } from "../lib/format";
 
 export function ProductMark({ white = false }: { white?: boolean }) {
@@ -112,8 +113,9 @@ export function Meter({ value, className }: { value: number; className?: string 
 
 export function Modal({ open, onClose, title, children, wide, xl }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean; xl?: boolean }) {
   if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 backdrop-blur-[6px] p-4 pt-[8vh] anim-fade-in" onMouseDown={onClose}>
+  // Drawn at the top of the page (not inside the card that opened it), so nothing on the page can sit on top of it.
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-start justify-center bg-black/45 backdrop-blur-[6px] p-4 pt-[8vh] anim-fade-in" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-modal="true"
@@ -129,7 +131,8 @@ export function Modal({ open, onClose, title, children, wide, xl }: { open: bool
         </div>
         <div className="p-6">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -202,7 +205,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-[min(380px,calc(100vw-2rem))]" aria-live="polite">
+      <div className="fixed bottom-4 right-4 z-[110] flex flex-col gap-2 w-[min(380px,calc(100vw-2rem))]" aria-live="polite">
         {items.map((t) => (
           <div key={t.id} className={clsx("glass rounded-xl2 shadow-lift px-4 py-3 text-sm flex gap-2.5 items-start anim-toast-in", t.kind === "error" && "border-fit-gap/30")}>
             {t.kind === "ok" ? <CheckCircle2 className="h-4 w-4 text-ok mt-0.5 shrink-0" /> : <AlertCircle className="h-4 w-4 text-fit-gap-ink mt-0.5 shrink-0" />}
@@ -214,3 +217,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 export const useToast = () => useContext(ToastCtx);
+
+
+/** Catches a crash in one part of a page so the rest still shows, instead of a blank screen. */
+export class ErrorBoundary extends React.Component<{ children: React.ReactNode; resetKey?: string; label?: string }, { err: Error | null }> {
+  state = { err: null as Error | null };
+  static getDerivedStateFromError(err: Error) { return { err }; }
+  componentDidCatch(err: Error) { console.error(err); }
+  componentDidUpdate(prev: { resetKey?: string }) { if (prev.resetKey !== this.props.resetKey && this.state.err) this.setState({ err: null }); }
+  render() {
+    if (!this.state.err) return this.props.children;
+    return (
+      <div className="card p-6 my-4 text-[13.5px]">
+        <div className="font-semibold">{this.props.label || "This part of the page couldn't be shown."}</div>
+        <div className="text-ink-muted mt-1">Something in the data didn't look as expected. Reload the page; if it keeps happening, re-run the analysis.</div>
+        <div className="text-[12px] text-ink-faint mt-2 num break-words">{String(this.state.err.message || this.state.err)}</div>
+        <button className="btn-outline mt-3" onClick={() => location.reload()}>Reload</button>
+      </div>
+    );
+  }
+}

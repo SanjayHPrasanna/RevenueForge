@@ -72,7 +72,7 @@ class Settings:
     # Opportunity radar: how often public tender sources are read (hours; 0 = only when someone clicks Refresh),
     # and an optional free SAM.gov API key to include US federal opportunities.
     radar_refresh_hours = float(os.getenv("RADAR_REFRESH_HOURS", "12"))
-    sam_api_key = os.getenv("SAM_API_KEY", "").strip()
+    rfpmart_feeds = os.getenv("RFPMART_FEEDS", "").strip()  # comma-separated RFPMart category slugs; empty = the IT categories
     cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]
 
     # LLM: gemini | anthropic | openai | azure | none

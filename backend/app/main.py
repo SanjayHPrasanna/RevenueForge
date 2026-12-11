@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import BASE_DIR, settings
 from .db import init_db
-from .routers import assistant, auth, calendar, company_data, deals, insights, learning, library, mcp, platform, projects, radar, trust
+from .routers import assistant, auth, calendar, company_data, deals, insights, learning, library, mcp, org, platform, projects, radar, trust
 from .services import company_ai, llm  # noqa: F401  (company_ai registers the per-company AI settings)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -61,6 +61,26 @@ async def _headers(request: Request, call_next):
 
 
 @app.middleware("http")
+async def _feature_gate(request: Request, call_next):
+    """Features the company's super admin switched off answer 403 for everyone in that company."""
+    path = request.url.path
+    if path.startswith("/api/"):
+        from .services import workspace_features as features
+        key = features.feature_for_path(path)
+        auth = request.headers.get("authorization", "")
+        if key and auth[:7].lower() == "bearer ":
+            try:
+                import jwt
+                tid = jwt.decode(auth[7:], settings.jwt_secret, algorithms=["HS256"]).get("tid")
+            except Exception:
+                tid = None
+            if tid and not features.is_on(tid, key):
+                return JSONResponse({"detail": f"{features.FEATURES[key]['label']} is turned off for this workspace by its super admin."},
+                                    status_code=403)
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def _company_ai_context(request: Request, call_next):
     """AI calls made while handling this request use the signed-in company's own AI settings (if it has any)."""
     tid = None
@@ -89,7 +109,26 @@ def _startup():
     from .services import notify
     notify.start_deadline_watch()  # "due in 3 days / tomorrow" reminder emails
     from .services import tender_feeds
-    tender_feeds.start_schedule()  # opportunity radar: read public tender sources every few hours
+    try:  # opportunities come only from RFPMart now: notices from the earlier public sources are removed at start-up
+        from .db import SessionLocal as _S
+        _db = _S()
+        try:
+            tender_feeds.purge_retired_sources(_db)
+        finally:
+            _db.close()
+    except Exception as e:  # never blocks start-up
+        logging.getLogger("revenueforge").warning("Could not remove retired tender sources: %s", e)
+    tender_feeds.start_schedule()
+    try:  # every company has a super admin: older workspaces get their earliest admin
+        from .db import SessionLocal as _S2
+        from .routers.auth import ensure_owners
+        _d2 = _S2()
+        try:
+            ensure_owners(_d2)
+        finally:
+            _d2.close()
+    except Exception as e:
+        logging.getLogger("revenueforge").warning("Could not set super admins: %s", e)  # opportunity radar: read RFPMart's category feeds every few hours
     # Any deal left mid-run by a restart is marked so the user can re-run it.
     from sqlalchemy import select
     from .db import SessionLocal
@@ -155,6 +194,7 @@ app.include_router(learning.router)
 app.include_router(assistant.router)
 app.include_router(radar.router)
 app.include_router(projects.router)  # delivery: projects after a win, client 360
+app.include_router(org.router)  # COEs, BUs, departments and who is in them
 app.include_router(trust.router)
 app.include_router(company_data.router)
 app.include_router(mcp.router)  # AI assistants: /mcp, OAuth sign-in, /.well-known discovery

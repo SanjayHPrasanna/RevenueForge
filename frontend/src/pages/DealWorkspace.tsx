@@ -3,10 +3,10 @@ import clsx from "clsx";
 import { ArrowLeft, Check, ChevronDown, Download, EyeOff, Info, LayoutGrid, Mail, RefreshCw, Rocket, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Modal, PageLoader, Spinner, StageStatus, useToast } from "../components/ui";
+import { ErrorBoundary, Modal, PageLoader, Spinner, StageStatus, useToast } from "../components/ui";
 import { useAuthConfig } from "../components/GoogleButton";
 import { ApiError, api, download } from "../lib/api";
-import { useAuth } from "../lib/auth";
+import { useAuth, useFeature } from "../lib/auth";
 import { ENGAGEMENT, money, plural, STAGES } from "../lib/format";
 import { DealStatus } from "./Dashboard";
 import { prefetchStages } from "../lib/prefetch";
@@ -62,7 +62,7 @@ function useMetrics(deal: any) {
       matching: reqs ? `${n("strong")} strong · ${partial} partial` : "",
       gaps: reqs ? (high ? `${high} high risk` : "No high-risk gaps") : "",
       architecture: a?.choices?.length ? plural(a.choices.length, "technology choice") : "Layers and technology choices",
-      estimation: e ? `${e.contract_months || e.duration_months} months${toHire ? ` · ${toHire} to hire` : ""}` : "",
+      estimation: e && (e.contract_months || e.duration_months) ? `${e.contract_months || e.duration_months} months${toHire ? ` · ${toHire} to hire` : ""}` : "",
       pricing: deal.margin_pct != null ? `${deal.margin_pct}% margin` : "",
       proposal: "Summary, answers, compliance matrix",
       handoff: "Scope, team, risks, first 30 days",
@@ -187,7 +187,7 @@ function HeadlineTiles({ deal, est, gaps }: { deal: any; est: any; gaps?: number
     { cls: "kpi-1", label: "Price", value: deal.value ? money(deal.value, deal.value_currency) : "—", tone: "",
       sub: empty ? "Estimate from market benchmark rates" : deal.margin_pct != null ? `${deal.margin_pct}% margin` : "" },
     { cls: "kpi-2", label: "Team", value: est?.headcount ? plural(est.headcount, "person", "people") : "—", tone: "",
-      sub: est ? `${est.contract_months || est.duration_months} months${deal.engagement_type ? ` · ${(ENGAGEMENT[deal.engagement_type] || "").toLowerCase()}` : ""}` : "" },
+      sub: est && (est.contract_months || est.duration_months) ? `${est.contract_months || est.duration_months} months${deal.engagement_type ? ` · ${(ENGAGEMENT[deal.engagement_type] || "").toLowerCase()}` : ""}` : "" },
     { cls: "kpi-4", label: "Requirements", value: String(deal.requirement_count ?? "—"), tone: "",
       sub: [gaps != null ? plural(gaps, "gap") : "", deal.coverage_pct != null ? `${deal.coverage_pct}% covered` : ""].filter(Boolean).join(" · ") },
   ];
@@ -269,6 +269,7 @@ function StartDelivery({ dealId }: { dealId: string }) {
 }
 
 function Workspace({ deal, stage }: { deal: any; stage: string }) {
+  const deliveryOn = useFeature("delivery");
   const id = deal.id;
   const nav = useNavigate();
   const { user } = useAuth();
@@ -348,7 +349,7 @@ function Workspace({ deal, stage }: { deal: any; stage: string }) {
           </div>
         </div>
         <div className="flex items-center gap-2 relative">
-          {deal.status === "won" && <StartDelivery dealId={id} />}
+          {deal.status === "won" && deliveryOn && <StartDelivery dealId={id} />}
           <OwnerPicker deal={deal} compact />
           <button className="btn-outline" onClick={() => setMenu(menu === "dl" ? null : "dl")} disabled={processing}><Download className="h-4 w-4" /> Download <ChevronDown className="h-3.5 w-3.5" /></button>
           <button className="btn-outline" aria-haspopup="menu" aria-expanded={menu === "outcome"} onClick={() => setMenu(menu === "outcome" ? null : "outcome")}>Outcome <ChevronDown className="h-3.5 w-3.5" /></button>
@@ -414,7 +415,7 @@ function Workspace({ deal, stage }: { deal: any; stage: string }) {
       {processing && (stage === "overview" || (stageInfo?.status !== "draft" && stageInfo?.status !== "approved")) ? (
         <Processing deal={deal} />
       ) : stage === "overview" ? (
-        <div className="mt-8"><LeftToFix deal={deal} /><OverviewStage deal={deal} /></div>
+        <div className="mt-8"><ErrorBoundary resetKey={id} label="Part of the overview couldn't be shown."><LeftToFix deal={deal} /><OverviewStage deal={deal} /></ErrorBoundary></div>
       ) : (
         <div className="mt-6">
           <div className="glass rounded-2xl px-5 py-3.5 flex flex-wrap items-center gap-3 mb-4">
@@ -430,6 +431,12 @@ function Workspace({ deal, stage }: { deal: any; stage: string }) {
             )}
           </div>
           <ReviewNotes deal={deal} stage={stage} />
+          {deal.status === "failed" && stageInfo?.status === "pending" ? (
+            <div className="card p-6 text-[13.5px]">
+              <div className="font-semibold">This stage hasn't run.</div>
+              <div className="text-ink-muted mt-1">The analysis stopped before reaching it. Use Try again above to run it from where it stopped.</div>
+            </div>
+          ) : <ErrorBoundary resetKey={`${id}/${stage}`} label="This stage couldn't be shown.">
           {stage === "requirements" && <RequirementsStage {...props} />}
           {stage === "matching" && <MatchingStage {...props} />}
           {stage === "gaps" && <GapsStage {...props} />}
@@ -438,6 +445,7 @@ function Workspace({ deal, stage }: { deal: any; stage: string }) {
           {stage === "pricing" && <PricingStage {...props} />}
           {stage === "proposal" && <ProposalStage {...props} />}
           {stage === "handoff" && <HandoffStage {...props} />}
+          </ErrorBoundary>}
         </div>
       )}
     </div>

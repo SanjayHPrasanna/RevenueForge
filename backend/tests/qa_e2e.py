@@ -209,29 +209,49 @@ with TestClient(app, raise_server_exceptions=False) as c:
     ok("presales deletes the second deal", c.delete(f"/api/deals/{d2['id']}", headers=A["presales"]).status_code == 200)
     ok("deleted deal is gone", c.get(f"/api/deals/{d2['id']}", headers=A["presales"]).status_code == 404)
 
-    # ---------------------------------------------------------------- radar with a broken internet
+    # ---------------------------------------------------------------- radar: RFPMart only, with a broken internet
     def good(client, since):
         now = datetime.now(timezone.utc)
-        return [{"source": "ted", "source_id": "OK-1", "title": "Enterprise integration platform and API management", "description": "API gateway, Kafka event streaming, MuleSoft.",
-                 "language": "en", "country": "Ireland", "region": "Europe", "deadline": now + timedelta(days=30), "published": now, "url": "https://example.invalid/1"},
-                {"source": "ted", "source_id": "OK-2", "title": "x" * 900, "description": "y" * 50000, "language": "en", "deadline": now + timedelta(days=5)},
-                {"source": "ted", "source_id": "BAD-1", "title": "", "description": "no title"},
-                {"source": "ted", "source_id": "BAD-2", "title": "Naive dates", "deadline": datetime.now() + timedelta(days=3), "value": "lots"},
-                {"source": "ted", "source_id": "OLD-1", "title": "Closed", "deadline": now - timedelta(days=2)},
+        return [{"source": "rfpmart", "source_id": "OK-1", "title": "Enterprise integration platform and API management", "description": "API gateway, Kafka event streaming, MuleSoft.",
+                 "language": "en", "country": "USA (Ohio)", "region": "North America", "deadline": now + timedelta(days=30), "published": now, "url": "https://www.rfpmart.com/1-x-rfp.html"},
+                {"source": "rfpmart", "source_id": "OK-2", "title": "x" * 900, "description": "y" * 50000, "language": "en", "deadline": now + timedelta(days=5)},
+                {"source": "rfpmart", "source_id": "BAD-1", "title": "", "description": "no title"},
+                {"source": "rfpmart", "source_id": "BAD-2", "title": "Naive dates", "deadline": datetime.now() + timedelta(days=3), "value": "lots"},
+                {"source": "rfpmart", "source_id": "OLD-1", "title": "Closed", "deadline": now - timedelta(days=2)},
                 "not even a dict"]
-    def broken(client, since):
-        raise ConnectionError("simulated: source unreachable")
-    def junk(client, since):
-        return [{"source": "worldbank", "source_id": None, "title": "no id"}]
+    from app.db import SessionLocal as _S
+    from app.models import Tender as _T
+    _db = _S(); _db.add(_T(source="ted", source_id="RETIRED-1", title="Old open-data notice", language="en")); _db.commit(); _db.close()
     real = dict(tender_feeds.FETCHERS)
-    tender_feeds.FETCHERS.update({"ted": good, "uk_fts": broken, "worldbank": junk, "canadabuys": broken})
+    tender_feeds.FETCHERS.update({"rfpmart": good})
     res = tender_feeds.refresh()
     tender_feeds.FETCHERS.clear(); tender_feeds.FETCHERS.update(real)
     print("   refresh:", res)
-    ok("refresh survives broken sources", res.get("started") and isinstance(res["result"].get("ted"), int), str(res))
-    ok("broken source reported, others kept", "failed" in str(res["result"].get("uk_fts")) and res["result"]["ted"] >= 2)
+    ok("refresh stores RFPMart notices", res.get("started") and isinstance(res["result"].get("rfpmart"), int) and res["result"]["rfpmart"] >= 2, str(res))
+    ok("notices from the retired sources are removed", res["result"].get("retired_removed", 0) >= 1, str(res))
+
+    class _Resp:
+        def __init__(self, body): self.content = body
+        def raise_for_status(self): pass
+    class _Client:
+        def get(self, url, headers=None):
+            if "software" in url:
+                return _Resp(b'<?xml version="1.0"?><rss version="2.0"><channel><item><title>SW-12345 - USA (Ohio) - Data platform - Deadline December 31,2099</title>'
+                             b'<link>http://www.rfpmart.com/1-data-platform-rfp.html</link><description>Fabric</description><pubDate>Tue, 01 Dec 2026 00:00:00 -0800</pubDate></item></channel></rss>')
+            raise ConnectionError("simulated: feed unreachable")
+    _sleep, tender_feeds.time.sleep = tender_feeds.time.sleep, (lambda s: None)
+    got = tender_feeds.fetch_rfpmart(_Client(), datetime.now(timezone.utc) - timedelta(days=21))
+    ok("one broken RFPMart feed doesn't stop the others", [t["source_id"] for t in got] == ["SW-12345"], str(got)[:200])
+    class _Dead:
+        def get(self, url, headers=None): raise ConnectionError("simulated: source unreachable")
+    try:
+        tender_feeds.fetch_rfpmart(_Dead(), datetime.now(timezone.utc)); dead = False
+    except ConnectionError:
+        dead = True
+    tender_feeds.time.sleep = _sleep
+    ok("all feeds down is reported as a failure", dead)
     srcs = c.get("/api/radar/sources", headers=A["viewer"]).json()
-    ok("sources page shows the failure", "unreachable" in json.dumps(srcs), json.dumps(srcs)[:200])
+    ok("sources page lists RFPMart only", [x["key"] for x in srcs["sources"]] == ["rfpmart"], json.dumps(srcs)[:200])
     lst = items(c.get("/api/radar", headers=A["viewer"]).json())
     titles = [t["title"] for t in lst]
     ok("closed and untitled notices aren't listed", "Closed" not in titles and "" not in titles, str(titles)[:150])

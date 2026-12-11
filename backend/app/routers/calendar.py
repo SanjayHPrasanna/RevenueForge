@@ -70,7 +70,8 @@ def _deals(ctx: Ctx, today: date) -> tuple[list[dict], list[dict]]:
 
 
 def _tenders(ctx: Ctx, start: date, end: date, scope: str) -> list[dict]:
-    if scope == "none":
+    from ..services import workspace_features as features
+    if scope == "none" or not features.is_on(ctx.tenant_id, "opportunities"):
         return []
     lo = datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc)
     hi = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)

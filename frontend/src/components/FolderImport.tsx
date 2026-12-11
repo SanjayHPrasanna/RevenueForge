@@ -10,8 +10,8 @@ import { KIND_INFO, MappingAndPreview } from "./UploadReview";
    and shown on one review screen. Nothing reaches the library until "Import" is pressed. */
 
 const OK_EXT = [".pdf", ".docx", ".xlsx", ".xlsm", ".csv", ".pptx", ".txt", ".md"];
-const TYPE_ORDER = ["capabilities", "skills", "certifications", "rates", "case_studies", "accelerators", "template"];
-const TYPE_LABEL: Record<string, string> = { ...Object.fromEntries(Object.entries(KIND_INFO).map(([k, v]) => [k, v.title])), template: "Proposal template" };
+const TYPE_ORDER = ["capabilities", "skills", "certifications", "rates", "case_studies", "accelerators", "template", "profile"];
+const TYPE_LABEL: Record<string, string> = { ...Object.fromEntries(Object.entries(KIND_INFO).map(([k, v]) => [k, v.title])), template: "Proposal template", profile: "About the company (from profile)" };
 const BATCH_KEY = "rf.folderBatch";
 
 type Picked = { file: File; path: string };
@@ -162,7 +162,7 @@ export default function FolderImport({ onDone, compact, autoStartFiles, driveSyn
         <div className="mt-3 grid sm:grid-cols-2 lg:grid-cols-4 gap-2">
           {TYPE_ORDER.filter((k) => c[k]).map((k) => (
             <div key={k} className="rounded-lg bg-surface border border-line px-3 py-2">
-              <div className="num text-[17px] font-bold text-brand-900 leading-none">{k === "template" ? "✓" : c[k]}</div>
+              <div className="num text-[17px] font-bold text-brand-900 leading-none">{k === "template" || k === "profile" ? "✓" : c[k]}</div>
               <div className="text-[12.5px] text-ink-muted mt-1">{TYPE_LABEL[k]}</div>
             </div>
           ))}

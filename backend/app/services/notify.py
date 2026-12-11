@@ -369,7 +369,10 @@ def check_tender_deadlines(db, now=None) -> int:
     sent = 0
     rows = db.execute(select(Tender, TenderFit).join(TenderFit, TenderFit.tender_id == Tender.id)
                       .where(TenderFit.status == "saved", Tender.deadline.is_not(None), Tender.deadline >= now)).all()
+    from . import workspace_features as features
     for t, f in rows:
+        if not features.is_on(f.tenant_id, "opportunities"):
+            continue
         dl = t.deadline if t.deadline.tzinfo else t.deadline.replace(tzinfo=timezone.utc)
         left = (dl.date() - now.date()).days
         mark = "1" if 0 <= left <= 1 else "3" if 2 <= left <= 3 else None

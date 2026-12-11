@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Activity, AlertTriangle, Bot, Building2, CheckCircle2, LogOut, PauseCircle, PlayCircle, RefreshCw, Search, ShieldAlert, ShieldCheck, Users } from "lucide-react";
+import { Activity, AlertTriangle, ArrowRightLeft, Bot, Building2, CheckCircle2, KeyRound, LogOut, PauseCircle, Pencil, PlayCircle, Plus, RefreshCw, Search, ShieldAlert, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Empty, Modal, Spinner, StatStrip, useToast } from "../components/ui";
@@ -123,14 +123,18 @@ function Companies() {
   const { data, isLoading } = useQuery({ queryKey: ["pf-companies"], queryFn: () => api.get<any[]>("/platform/companies"), refetchInterval: 60000 });
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const rows = useMemo(() => (data || []).filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase())), [data, q]);
   if (isLoading) return <div className="py-16 grid place-items-center"><Spinner /></div>;
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2 max-w-sm">
-        <div className="relative w-full"><Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint" />
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full max-w-sm"><Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint" />
           <input className="input w-full pl-9" placeholder="Find a company" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <div className="flex-1" />
+        <button className="btn-primary" onClick={() => setCreating(true)}><Plus className="h-4 w-4" /> New company</button>
       </div>
+      <NewCompany open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); setOpen(id); }} />
       <section className="card overflow-x-auto">
         <table className="w-full min-w-[980px] text-[13px]">
           <thead><tr><th className="th">Company</th><th className="th">Status</th><th className="th text-right">People</th><th className="th">Last active</th>
@@ -160,6 +164,14 @@ function CompanyDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const toast = useToast();
   const { data: c } = useQuery({ queryKey: ["pf-company", id], queryFn: () => api.get<any>(`/platform/companies/${id}`) });
   const [reason, setReason] = useState("");
+  const [personEdit, setPersonEdit] = useState<any>(null);
+  const [pwFor, setPwFor] = useState<any>(null);
+  const [moveFor, setMoveFor] = useState<any>(null);
+  const del = useMutation({
+    mutationFn: (path: string) => api.del(path),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["pf-company", id] }); qc.invalidateQueries({ queryKey: ["pf-companies"] }); toast("ok", "Deleted."); },
+    onError: (e: any) => toast("error", e.message),
+  });
   const act = useMutation({
     mutationFn: ({ path, body }: { path: string; body?: any }) => api.post(path, body || {}),
     onSuccess: (_r, v) => { qc.invalidateQueries({ queryKey: ["pf-company", id] }); qc.invalidateQueries({ queryKey: ["pf-companies"] }); toast("ok", v.path.includes("signout") ? "Signed out everywhere." : "Done."); },
@@ -173,6 +185,7 @@ function CompanyDetail({ id, onClose }: { id: string; onClose: () => void }) {
             {c.paused ? <span className="chip bg-fit-gap-soft text-fit-gap-ink">Paused{c.pause_reason ? `: ${c.pause_reason}` : ""}</span> : <span className="chip bg-ok/[.12] text-ok">Active</span>}
             <span className="text-ink-muted">{c.kind === "buyer" ? "Buyer" : "Seller"} · since {day(c.created_at)} · {c.deals} deals · {bytes(c.storage_bytes)} of files · AI: {c.ai?.own_key ? `own ${c.ai.provider} key` : "server default"}</span>
           </div>
+          <CompanyProfile id={id} />
           {!c.is_mine && (
             <div className="card p-4 flex flex-wrap items-center gap-3 bg-paper">
               {c.paused ? (
@@ -188,15 +201,16 @@ function CompanyDetail({ id, onClose }: { id: string; onClose: () => void }) {
             </div>
           )}
           <div>
-            <div className="font-bold mb-2 flex items-center gap-2"><Users className="h-4 w-4" /> People</div>
+            <div className="font-bold mb-2 flex items-center gap-2"><Users className="h-4 w-4" /> People
+              <div className="flex-1" /><button className="btn-outline h-8 text-[13px]" onClick={() => setPersonEdit({ id: "" })}><UserPlus className="h-4 w-4" /> Add person</button></div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[820px] text-[13px]">
                 <thead><tr><th className="th">Person</th><th className="th">Role</th><th className="th">Sign-in</th><th className="th">Last active</th><th className="th">Status</th><th className="th text-right">Actions</th></tr></thead>
                 <tbody>{c.people_list.map((p: any) => (
                   <tr key={p.id} className="border-t border-line-soft">
-                    <td className="td"><div className="font-medium">{p.name}{p.platform_admin && <span className="chip bg-brand-50 text-brand-700 ml-2">Platform admin</span>}</div><div className="text-[12px] text-ink-muted">{p.email}</div></td>
+                    <td className="td"><div className="font-medium">{p.name}{p.owner && <span className="chip bg-ember-400/15 text-ember-600 ml-2">Super admin</span>}{p.platform_admin && <span className="chip bg-brand-50 text-brand-700 ml-2">Platform admin</span>}</div><div className="text-[12px] text-ink-muted">{p.email}</div></td>
                     <td className="td">
-                      <select className="input py-1 text-[13px]" value={p.role} disabled={p.is_me || act.isPending}
+                      <select className="input py-1 text-[13px] min-w-[118px]" value={p.role} disabled={p.is_me || p.owner || act.isPending}
                         onChange={(e) => act.mutate({ path: `/platform/users/${p.id}/role`, body: { role: e.target.value } })}>
                         {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
                       </select>
@@ -205,13 +219,20 @@ function CompanyDetail({ id, onClose }: { id: string; onClose: () => void }) {
                     <td className="td">{when(p.last_active)}</td>
                     <td className="td">{p.active ? <span className="chip bg-ok/[.12] text-ok">Active</span> : <span className="chip bg-fit-gap-soft text-fit-gap-ink">Paused</span>}</td>
                     <td className="td text-right whitespace-nowrap">
-                      {!p.is_me && (p.active ? (
+                      {!p.owner && p.active && <button className="btn-ghost text-[12.5px] py-1" disabled={act.isPending} title="Hand them the company's super admin role"
+                        onClick={() => window.confirm(`Make ${p.name} the super admin of ${c.name}? The current super admin stays an admin.`) && act.mutate({ path: `/platform/users/${p.id}/make-owner` })}>Make super admin</button>}
+                      {!p.is_me && !p.owner && (p.active ? (
                         <button className="btn-ghost text-[12.5px] py-1" disabled={act.isPending} onClick={() => window.confirm(`Pause ${p.name}? They are signed out at once and can't sign in until reactivated.`) && act.mutate({ path: `/platform/users/${p.id}/pause` })}><PauseCircle className="h-3.5 w-3.5" /> Pause</button>
                       ) : (
                         <button className="btn-ghost text-[12.5px] py-1" disabled={act.isPending} onClick={() => act.mutate({ path: `/platform/users/${p.id}/reactivate` })}><PlayCircle className="h-3.5 w-3.5" /> Reactivate</button>
                       ))}
                       {!p.is_me && p.active && <button className="btn-ghost text-[12.5px] py-1" disabled={act.isPending} title="Ends every session on every device; they can sign in again"
                         onClick={() => act.mutate({ path: `/platform/users/${p.id}/signout` })}><LogOut className="h-3.5 w-3.5" /> Sign out everywhere</button>}
+                      <button className="btn-ghost text-[12.5px] py-1" title="Edit name or email" onClick={() => setPersonEdit(p)}><Pencil className="h-3.5 w-3.5" /> Edit</button>
+                      <button className="btn-ghost text-[12.5px] py-1" title="Set a temporary password" onClick={() => setPwFor(p)}><KeyRound className="h-3.5 w-3.5" /> Password</button>
+                      {!p.is_me && !p.owner && <button className="btn-ghost text-[12.5px] py-1" title="Move to another company" onClick={() => setMoveFor(p)}><ArrowRightLeft className="h-3.5 w-3.5" /> Move</button>}
+                      {!p.is_me && !p.owner && <button className="btn-ghost text-[12.5px] py-1 text-fit-gap-ink" disabled={del.isPending}
+                        onClick={() => window.confirm(`Delete ${p.name} (${p.email}) for good? They can't sign in again. Deals and notes they made stay with the company.`) && del.mutate(`/platform/users/${p.id}`)}><Trash2 className="h-3.5 w-3.5" /> Delete</button>}
                     </td>
                   </tr>))}</tbody>
               </table>
@@ -234,17 +255,251 @@ function CompanyDetail({ id, onClose }: { id: string; onClose: () => void }) {
                 : <div className="text-[13px] text-ink-muted">No AI calls in this period.</div>}
             </Card>
           </div>
-          <Card title="Library size" sub="Counts only. The console never shows what is in a company's library or deals.">
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 text-center">
-              {Object.entries(c.library || {}).map(([k, v]) => <div key={k} className="rounded-lg bg-paper py-2"><div className="num font-bold text-[15.5px]">{v as number}</div><div className="text-[11.5px] text-ink-muted capitalize">{k.replace("_", " ")}</div></div>)}
-            </div>
-          </Card>
+          <CompanyData id={id} />
+          <PersonForm tid={id} person={personEdit} onClose={() => setPersonEdit(null)} />
+          <PasswordForm person={pwFor} tid={id} onClose={() => setPwFor(null)} />
+          <MoveForm person={moveFor} tid={id} onClose={() => setMoveFor(null)} />
           <Card title="Security events" sub="Latest 100 for this company">
             <Events rows={c.events} hideCompany />
           </Card>
+          {!c.is_mine && <DeleteCompany id={id} name={c.name} onDeleted={onClose} />}
         </div>
       )}
     </Modal>
+  );
+}
+
+// --------------------------------------------------------------------------- full control
+const LIB_LABEL: Record<string, string> = { capabilities: "Capabilities", skills: "People & skills", certifications: "Certifications", rates: "Rate card", case_studies: "Case studies", accelerators: "Accelerators" };
+
+function useInvalidate(id?: string) {
+  const qc = useQueryClient();
+  return () => { qc.invalidateQueries({ queryKey: ["pf-companies"] }); if (id) { qc.invalidateQueries({ queryKey: ["pf-company", id] }); qc.invalidateQueries({ queryKey: ["pf-data", id] }); } };
+}
+
+function NewCompany({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: string) => void }) {
+  const toast = useToast();
+  const inv = useInvalidate();
+  const blank = { name: "", industry: "", headquarters: "", admin_name: "", admin_email: "", password: "" };
+  const [f, setF] = useState(blank);
+  const m = useMutation({
+    mutationFn: () => api.post<{ id: string }>("/platform/companies", f),
+    onSuccess: (r) => { inv(); toast("ok", `${f.name} created. ${f.admin_name} can sign in now.`); setF(blank); onCreated(r.id); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  const field = (k: keyof typeof blank, label: string, props: any = {}) => (
+    <div><label className="label" htmlFor={`nc-${k}`}>{label}</label><input id={`nc-${k}`} className="input" value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} {...props} /></div>);
+  return (
+    <Modal open={open} onClose={onClose} title="New company">
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        {field("name", "Company name", { required: true, minLength: 2 })}
+        <div className="grid sm:grid-cols-2 gap-3">{field("industry", "Industry")}{field("headquarters", "Headquarters")}</div>
+        <div className="pt-2 font-semibold text-[13.5px]">First admin</div>
+        <div className="grid sm:grid-cols-2 gap-3">{field("admin_name", "Name", { required: true, minLength: 2 })}{field("admin_email", "Work email", { required: true, type: "email" })}</div>
+        {field("password", "Temporary password", { minLength: 8, placeholder: "Leave empty if they sign in with Google or Microsoft" })}
+        <button className="btn-primary" disabled={m.isPending}>{m.isPending && <Spinner />} Create company</button>
+      </form>
+    </Modal>
+  );
+}
+
+function CompanyProfile({ id }: { id: string }) {
+  const toast = useToast();
+  const inv = useInvalidate(id);
+  const { data } = useQuery({ queryKey: ["pf-data", id], queryFn: () => api.get<any>(`/platform/companies/${id}/data`) });
+  const [f, setF] = useState<any>(null);
+  const [open, setOpen] = useState(false);
+  const save = useMutation({
+    mutationFn: () => api.patch<any>(`/platform/companies/${id}`, f),
+    onSuccess: (r) => { inv(); toast("ok", r.changed?.length ? `Saved: ${r.changed.join(", ")}.` : "Nothing changed."); setOpen(false); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  if (!data) return null;
+  const p = data.profile;
+  const fields: [string, string][] = [["name", "Company name"], ["industry", "Industry"], ["website", "Website"], ["headquarters", "Headquarters"], ["headcount", "Headcount"], ["founded", "Founded"], ["currency", "Currency"]];
+  return (
+    <Card title="Company details" sub={[p.industry, p.headquarters, p.headcount ? `${p.headcount} people` : "", p.currency].filter(Boolean).join(" · ") || "Not filled in"}
+      right={!open && <button className="btn-outline h-8 text-[13px]" onClick={() => { setF({ ...p }); setOpen(true); }}><Pencil className="h-3.5 w-3.5" /> Edit</button>}>
+      {open && f && (
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {fields.map(([k, l]) => <div key={k}><label className="label" htmlFor={`cp-${k}`}>{l}</label><input id={`cp-${k}`} className="input" type={k === "headcount" ? "number" : "text"} value={f[k] ?? ""} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></div>)}
+          </div>
+          <div><label className="label" htmlFor="cp-about">About (used in their proposals)</label><textarea id="cp-about" className="input h-24 py-2" value={f.about || ""} onChange={(e) => setF({ ...f, about: e.target.value })} /></div>
+          <div className="flex gap-2"><button className="btn-primary" disabled={save.isPending}>{save.isPending && <Spinner />} Save</button><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Cancel</button></div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+function CompanyData({ id }: { id: string }) {
+  const toast = useToast();
+  const inv = useInvalidate(id);
+  const { data } = useQuery({ queryKey: ["pf-data", id], queryFn: () => api.get<any>(`/platform/companies/${id}/data`) });
+  const del = useMutation({
+    mutationFn: ({ path }: { path: string; label: string }) => api.del<any>(path),
+    onSuccess: (r, v) => { inv(); toast("ok", `${v.label}${r?.removed !== undefined ? ` (${r.removed} removed)` : ""}.`); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  const ai = useMutation({ mutationFn: () => api.post(`/platform/companies/${id}/ai-reset`), onSuccess: () => { inv(); toast("ok", "They now use the server's default AI."); }, onError: (e: any) => toast("error", e.message) });
+  if (!data) return null;
+  const confirmDel = (msg: string, path: string, label: string) => window.confirm(msg) && del.mutate({ path, label });
+  const list = (rows: any[], kind: "deals" | "projects") => rows.length ? (
+    <div className="max-h-[260px] overflow-auto divide-y divide-line-soft text-[13px]">
+      {rows.map((r) => (
+        <div key={r.id} className="py-2 flex items-center gap-3">
+          <div className="flex-1 min-w-0"><div className="font-medium truncate" title={r.name}>{r.name}</div>
+            <div className="text-[12px] text-ink-muted">{[r.client, r.status.replace("_", " "), `added ${day(r.created_at)}`].filter(Boolean).join(" · ")}</div></div>
+          <button className="btn-ghost h-7 px-2 text-fit-gap-ink" aria-label={`Delete ${r.name}`} disabled={del.isPending}
+            onClick={() => confirmDel(`Delete "${r.name}" for good? This can't be undone.`, `/platform/companies/${id}/${kind}/${r.id}`, kind === "deals" ? "Deal deleted" : "Project deleted")}><Trash2 className="h-3.5 w-3.5" /></button>
+        </div>))}
+    </div>) : <div className="text-[13px] text-ink-muted">None.</div>;
+  return (
+    <div className="space-y-5">
+      <div className="grid lg:grid-cols-2 gap-5">
+        <Card title={`Deals (${data.deals.length})`} sub="Names and status only; confidential clients stay masked">{list(data.deals, "deals")}</Card>
+        <Card title={`Projects (${data.projects.length})`} sub="Delivery projects after a win">{list(data.projects, "projects")}</Card>
+      </div>
+      <div className="grid lg:grid-cols-2 gap-5">
+        <Card title="Library" sub="Counts only. Clearing a section removes every entry in it and rebuilds their knowledge graph.">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {Object.entries(data.library).map(([k, v]) => (
+              <div key={k} className="rounded-lg bg-paper px-3 py-2 flex items-center gap-2">
+                <div className="flex-1"><div className="num font-bold text-[15px]">{v as number}</div><div className="text-[11.5px] text-ink-muted">{LIB_LABEL[k] || k}</div></div>
+                {(v as number) > 0 && <button className="btn-ghost h-7 px-1.5 text-fit-gap-ink" aria-label={`Clear ${LIB_LABEL[k] || k}`} disabled={del.isPending}
+                  onClick={() => confirmDel(`Remove all ${v} ${LIB_LABEL[k] || k} entries from this company's library? This can't be undone.`, `/platform/companies/${id}/library/${k}`, `${LIB_LABEL[k] || k} cleared`)}><Trash2 className="h-3.5 w-3.5" /></button>}
+              </div>))}
+          </div>
+        </Card>
+        <Card title="COE / BU groups" sub="The company's own admins manage these in Settings → Organisation"
+          right={data.has_own_ai && <button className="btn-outline h-8 text-[12.5px]" disabled={ai.isPending} onClick={() => window.confirm("Remove this company's own AI provider and keys? They go back to the server's default AI.") && ai.mutate()}>Reset their AI to server default</button>}>
+          {data.groups.length ? (
+            <div className="space-y-3 text-[13px]">
+              {data.groups.map((g: any) => (
+                <div key={g.id}>
+                  <div className="flex items-center gap-2 font-semibold">{g.name}<span className="text-ink-muted font-normal">· {g.units.length} groups</span>
+                    <button className="btn-ghost h-6 px-1.5 text-fit-gap-ink" aria-label={`Delete ${g.name}`} onClick={() => confirmDel(`Delete the category ${g.name} and all its groups?`, `/platform/companies/${id}/groups/${g.id}`, `${g.name} removed`)}><Trash2 className="h-3 w-3" /></button></div>
+                  <div className="flex flex-wrap gap-1.5 mt-1">{g.units.map((u: any) => (
+                    <span key={u.id} className="chip bg-paper text-ink-soft">{u.name} · {u.members}
+                      <button aria-label={`Remove ${u.name}`} className="hover:text-fit-gap-ink" onClick={() => confirmDel(`Remove the group ${u.name}?`, `/platform/companies/${id}/groups/${u.id}`, `${u.name} removed`)}>×</button></span>))}</div>
+                </div>))}
+            </div>) : <div className="text-[13px] text-ink-muted">No groups.{data.has_own_ai ? "" : ""}</div>}
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function PersonForm({ tid, person, onClose }: { tid: string; person: any; onClose: () => void }) {
+  const toast = useToast();
+  const inv = useInvalidate(tid);
+  const adding = person && !person.id;
+  const [f, setF] = useState<any>({});
+  const [last, setLast] = useState<any>(null);
+  if (person !== last) { setLast(person); setF(person ? { name: person.name || "", email: person.email || "", role: "presales", password: "" } : {}); }
+  const m = useMutation({
+    mutationFn: () => adding ? api.post(`/platform/companies/${tid}/users`, f) : api.patch(`/platform/users/${person.id}`, { name: f.name, email: f.email }),
+    onSuccess: () => { inv(); toast("ok", adding ? `${f.name} added.` : "Saved."); onClose(); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  return (
+    <Modal open={!!person} onClose={onClose} title={adding ? "Add a person" : `Edit ${person?.name || ""}`}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <div><label className="label" htmlFor="pf-name">Name</label><input id="pf-name" className="input" required minLength={2} value={f.name || ""} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
+        <div><label className="label" htmlFor="pf-email">Work email</label><input id="pf-email" className="input" type="email" required value={f.email || ""} onChange={(e) => setF({ ...f, email: e.target.value })} />
+          {!adding && <div className="text-[12px] text-ink-muted mt-1">Changing the email signs them out and unlinks their Google/Microsoft sign-in.</div>}</div>
+        {adding && <>
+          <div><label className="label" htmlFor="pf-role">Role</label><select id="pf-role" className="input" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>{ROLES.map((r) => <option key={r}>{r}</option>)}</select></div>
+          <div><label className="label" htmlFor="pf-pw">Temporary password</label><input id="pf-pw" className="input" minLength={8} value={f.password || ""} onChange={(e) => setF({ ...f, password: e.target.value })} placeholder="Leave empty if they sign in with Google or Microsoft" /></div>
+        </>}
+        <button className="btn-primary" disabled={m.isPending}>{m.isPending && <Spinner />} {adding ? "Add person" : "Save"}</button>
+      </form>
+    </Modal>
+  );
+}
+
+function PasswordForm({ person, tid, onClose }: { person: any; tid: string; onClose: () => void }) {
+  const toast = useToast();
+  const inv = useInvalidate(tid);
+  const [pw, setPw] = useState("");
+  const m = useMutation({
+    mutationFn: () => api.post(`/platform/users/${person.id}/password`, { password: pw }),
+    onSuccess: () => { inv(); toast("ok", `Password set. ${person.name} is signed out everywhere; give them the new password.`); setPw(""); onClose(); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  return (
+    <Modal open={!!person} onClose={onClose} title={`Temporary password for ${person?.name || ""}`}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <div><label className="label" htmlFor="pw-new">New password (8+ characters)</label><input id="pw-new" className="input" required minLength={8} value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" /></div>
+        <div className="text-[12.5px] text-ink-muted">They are signed out on every device. Share the password with them privately and ask them to change it.</div>
+        <button className="btn-primary" disabled={m.isPending}>{m.isPending && <Spinner />} Set password</button>
+      </form>
+    </Modal>
+  );
+}
+
+function MoveForm({ person, tid, onClose }: { person: any; tid: string; onClose: () => void }) {
+  const toast = useToast();
+  const inv = useInvalidate(tid);
+  const { data: companies } = useQuery({ queryKey: ["pf-companies"], queryFn: () => api.get<any[]>("/platform/companies"), enabled: !!person });
+  const [to, setTo] = useState("");
+  const [role, setRole] = useState("viewer");
+  const m = useMutation({
+    mutationFn: () => api.post(`/platform/users/${person.id}/move`, { tenant_id: to, role }),
+    onSuccess: () => { inv(); toast("ok", `${person.name} moved.`); setTo(""); onClose(); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  return (
+    <Modal open={!!person} onClose={onClose} title={`Move ${person?.name || ""} to another company`}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <div><label className="label" htmlFor="mv-to">Company</label>
+          <select id="mv-to" className="input" required value={to} onChange={(e) => setTo(e.target.value)}>
+            <option value="">Choose…</option>{(companies || []).filter((x) => x.id !== tid).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select></div>
+        <div><label className="label" htmlFor="mv-role">Role there</label><select id="mv-role" className="input" value={role} onChange={(e) => setRole(e.target.value)}>{ROLES.map((r) => <option key={r}>{r}</option>)}</select></div>
+        <div className="text-[12.5px] text-ink-muted">They are signed out, lose their groups and assistant connections here, and see only the new company's data.</div>
+        <button className="btn-primary" disabled={m.isPending || !to}>{m.isPending && <Spinner />} Move</button>
+      </form>
+    </Modal>
+  );
+}
+
+function DeleteCompany({ id, name, onDeleted }: { id: string; name: string; onDeleted: () => void }) {
+  const toast = useToast();
+  const inv = useInvalidate();
+  const [typed, setTyped] = useState("");
+  const m = useMutation({
+    mutationFn: () => api.post<any>(`/platform/companies/${id}/delete`, { confirm_name: typed }),
+    onSuccess: (r) => { inv(); toast("ok", `${name} deleted (${num(r.rows)} records).`); onDeleted(); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  return (
+    <section className="card p-5 border-fit-gap/30">
+      <div className="font-bold text-fit-gap-ink flex items-center gap-2"><Trash2 className="h-4 w-4" /> Delete this company</div>
+      <div className="text-[13px] text-ink-muted mt-1 mb-3">Removes the company, all its people, deals, projects, library and files for good. It can't be undone. Type <b className="text-ink">{name}</b> to confirm.</div>
+      <div className="flex flex-wrap gap-2">
+        <input className="input flex-1 min-w-[220px]" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Type the company name to confirm" />
+        <button className="btn-outline text-fit-gap-ink border-fit-gap/30" disabled={typed.trim() !== name.trim() || m.isPending} onClick={() => m.mutate()}>{m.isPending && <Spinner />} Delete permanently</button>
+      </div>
+    </section>
+  );
+}
+
+function RadarControls() {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const go = useMutation({
+    mutationFn: (path: string) => api.post<any>(path),
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["pf-health"] }); toast("ok", r.message || `${num(r.removed)} opportunities removed.`); },
+    onError: (e: any) => toast("error", e.message),
+  });
+  return (
+    <div className="flex gap-1.5">
+      <button className="btn-outline h-8 text-[12.5px]" disabled={go.isPending} onClick={() => go.mutate("/platform/radar/refresh")}><RefreshCw className="h-3.5 w-3.5" /> Refresh now</button>
+      <button className="btn-ghost h-8 text-[12.5px] text-fit-gap-ink" disabled={go.isPending}
+        onClick={() => window.confirm("Remove every stored opportunity and fit score for all companies? The next refresh reads RFPMart again.") && go.mutate("/platform/radar/clear")}><Trash2 className="h-3.5 w-3.5" /> Clear all</button>
+    </div>
   );
 }
 
@@ -322,7 +577,7 @@ function Health() {
       </section>
       <EmailCard e={h.email} />
       <div className="grid lg:grid-cols-2 gap-5">
-        <Card title="Tender and award feeds" sub="Refreshed every 12 hours; stale means no success in 36 hours">
+        <Card title="Opportunity feed (RFPMart)" sub="Refreshed every 12 hours; stale means no success in 36 hours" right={<RadarControls />}>
           <table className="w-full text-[12.5px]"><thead><tr><th className="th">Feed</th><th className="th">Last success</th><th className="th text-right">Read</th><th className="th">Status</th></tr></thead>
             <tbody>{h.feeds.map((f: any) => <tr key={f.key} className="border-t border-line-soft"><td className="td">{f.key}</td><td className="td">{when(f.last_ok)}</td><td className="td text-right num">{num(f.fetched)}</td>
               <td className="td">{f.error ? <span className="text-fit-gap-ink" title={f.error}>{f.error.slice(0, 60)}</span> : f.stale ? <span className="text-fit-partial-ink">Stale</span> : <span className="text-ok">OK</span>}</td></tr>)}</tbody></table>
@@ -446,7 +701,7 @@ export default function Platform() {
       <div>
         <div className="eyebrow mb-1.5">Platform console</div>
         <h1 className="font-display font-semibold text-[26px] md:text-[30px] leading-[1.05] tracking-[-0.025em] text-brand-950">Every company, at a glance</h1>
-        <p className="text-ink-muted text-[14px] mt-1">Usage, AI, system health and security across this server. You see companies, their people and counts, never their deals, library or files.</p>
+        <p className="text-ink-muted text-[14px] mt-1">Usage, AI, system health and security across this server, with full control over companies, people and clean-up. You see deal and project names for clean-up, never requirements, library entries or files. Every action is logged.</p>
       </div>
       <div className="flex flex-wrap gap-1 border-b border-line" role="tablist">
         {TABS.map((t) => (

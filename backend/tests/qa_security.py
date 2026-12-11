@@ -163,7 +163,7 @@ with TestClient(app, raise_server_exceptions=False) as c:
     lib = c.get("/api/library/capabilities", headers=A).json(); lib = lib.get("items", lib) if isinstance(lib, dict) else lib
     with __import__("app.db", fromlist=["SessionLocal"]).SessionLocal() as db:
         from app.models import Tender
-        t = Tender(source="ted", source_id="SEC-1", title="Integration platform", description="API gateway.", language="en",
+        t = Tender(source="rfpmart", source_id="SEC-1", title="Integration platform", description="API gateway.", language="en",
                    deadline=datetime.now(timezone.utc) + timedelta(days=9), published=datetime.now(timezone.utc))
         db.add(t); db.commit(); tender_id = t.id
     c.get("/api/radar", headers=A)

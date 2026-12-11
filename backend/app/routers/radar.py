@@ -48,8 +48,7 @@ def sources(ctx: Ctx = Depends(current_ctx)):
         on = key in tender_feeds.enabled_sources()
         out.append({"key": key, **meta, "enabled": on, "live": counts.get(key, 0),
                     "last_ok": _aware(s.last_ok) if s else None, "last_run": _aware(s.last_run) if s else None,
-                    "error": (s.error if s else "") if on else ("Add a free SAM.gov API key (SAM_API_KEY) to include US federal opportunities."
-                                                                if meta.get("needs_key") else "")})
+                    "error": (s.error if s else "") if on else "Switched off."})
     from ..models import Award
     from ..services import award_feeds
     acount = dict(ctx.db.execute(select(Award.source, func.count()).group_by(Award.source)).all())
